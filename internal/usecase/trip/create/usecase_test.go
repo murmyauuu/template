@@ -1,8 +1,10 @@
 package create_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -231,5 +233,40 @@ func TestCreateValidationError(t *testing.T) {
 	}
 	if ve.Field != "user_id" {
 		t.Fatalf("field = %q, want user_id", ve.Field)
+	}
+}
+
+func TestCreateNoEventWhenTransactionFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	repo := NewMocktripRepository(ctrl)
+	tx := NewMocktxManager(ctrl)
+	history := NewMockhistoryRepository(ctrl)
+	idem := NewMockidempotencyRepository(ctrl)
+	metrics := NewMocktripMetrics(ctrl) // без EXPECT: вызов метрики провалит тест
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+
+	uc := create.New(repo, tx, history, idem, time.Hour, metrics, logger)
+
+	in := create.Input{
+		UserId:     uuid.New(),
+		DriverId:   uuid.New(),
+		StartPoint: tripdomain.Coordinates{Latitude: 1, Longitude: 2},
+		EndPoint:   tripdomain.Coordinates{Latitude: 3, Longitude: 4},
+		Price:      100,
+	}
+	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
+		return fn(ctx)
+	})
+	repo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(tripdomain.Trip{Id: uuid.New(), Status: tripdomain.StatusActive}, nil)
+	history.EXPECT().Append(gomock.Any(), gomock.Any(), nil, tripdomain.StatusActive, gomock.Any()).Return(errors.New("history down"))
+
+	if _, err := uc.Execute(context.Background(), in, nil); err == nil {
+		t.Fatal("expected error")
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("business log written after failed transaction: %s", logs.String())
 	}
 }

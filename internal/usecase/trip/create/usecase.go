@@ -78,10 +78,6 @@ func (u *Usecase) Execute(ctx context.Context, in Input, key *uuid.UUID) (Output
 		if err != nil {
 			return err
 		}
-		u.metrics.TripCreated(ctx)
-		if u.logger != nil {
-			u.logger.InfoContext(ctx, "trip created", "trip_id", created.Id.String())
-		}
 		if err := u.history.Append(ctx, created.Id, nil, domaintrip.StatusActive, created.StartedAt); err != nil {
 			return err
 		}
@@ -92,6 +88,14 @@ func (u *Usecase) Execute(ctx context.Context, in Input, key *uuid.UUID) (Output
 	})
 	if err != nil {
 		return Output{}, err
+	}
+	// Событие пишется только после успешного коммита: иначе при откате
+	// транзакции в базе данных метрика и лог останутся «лишними».
+	if fresh {
+		u.metrics.TripCreated(ctx)
+		if u.logger != nil {
+			u.logger.InfoContext(ctx, "trip created", "trip_id", created.Id.String())
+		}
 	}
 	return Output{Trip: created, Fresh: fresh}, nil
 }

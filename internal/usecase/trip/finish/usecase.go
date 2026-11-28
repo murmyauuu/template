@@ -31,15 +31,15 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (domaintrip.Trip, e
 		if err != nil {
 			return err
 		}
-		u.metrics.TripCompleted(ctx)
-		if u.logger != nil {
-			u.logger.InfoContext(ctx, "trip completed", "trip_id", id.String())
-		}
 		from := domaintrip.StatusActive
 		return u.history.Append(ctx, id, &from, domaintrip.StatusCompleted, finishedAt)
 	})
 	if err != nil {
 		return domaintrip.Trip{}, err
+	}
+	u.metrics.TripCompleted(ctx)
+	if u.logger != nil {
+		u.logger.InfoContext(ctx, "trip completed", "trip_id", id.String())
 	}
 	return finished, nil
 }

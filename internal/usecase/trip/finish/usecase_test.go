@@ -1,8 +1,10 @@
 package finish_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
 	"github.com/google/uuid"
@@ -83,5 +85,33 @@ func TestFinishNotFound(t *testing.T) {
 	_, err := uc.Execute(context.Background(), id)
 	if !errors.Is(err, tripdomain.ErrTripNotFound) {
 		t.Fatalf("expected ErrTripNotFound, got %v", err)
+	}
+}
+
+func TestFinishNoEventWhenTransactionFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	repo := NewMocktripRepository(ctrl)
+	tx := NewMocktxManager(ctrl)
+	history := NewMockhistoryRepository(ctrl)
+	metrics := NewMocktripMetrics(ctrl) // без EXPECT: вызов метрики провалит тест
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+
+	uc := finish.New(repo, tx, history, metrics, logger)
+
+	id := uuid.New()
+	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
+		return fn(ctx)
+	})
+	repo.EXPECT().Finish(gomock.Any(), id, gomock.Any()).Return(tripdomain.Trip{Id: id, Status: tripdomain.StatusCompleted}, nil)
+	history.EXPECT().Append(gomock.Any(), id, gomock.Any(), tripdomain.StatusCompleted, gomock.Any()).Return(errors.New("history down"))
+
+	if _, err := uc.Execute(context.Background(), id); err == nil {
+		t.Fatal("expected error")
+	}
+	if logs.Len() != 0 {
+		t.Fatalf("business log written after failed transaction: %s", logs.String())
 	}
 }
