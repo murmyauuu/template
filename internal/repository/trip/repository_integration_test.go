@@ -125,7 +125,8 @@ func TestRepositoryTransactionRollback(t *testing.T) {
 
 	tripID, userID, driverID := uuid.New(), uuid.New(), uuid.New()
 	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), "DELETE FROM trips WHERE id = $1", tripID)
+		_, _ = pool.Exec(ctx, "DELETE FROM trip_status_history WHERE trip_id = $1", tripID)
+		_, _ = pool.Exec(ctx, "DELETE FROM trips WHERE id = $1", tripID)
 	})
 
 	err := tx.Do(ctx, func(ctx context.Context) error {
@@ -135,12 +136,20 @@ func TestRepositoryTransactionRollback(t *testing.T) {
 			tripID, userID, driverID); err != nil {
 			return err
 		}
-		var inside int
-		if err := exec.QueryRow(ctx, "SELECT count(*) FROM trips WHERE id = $1", tripID).Scan(&inside); err != nil {
+		if _, err := exec.Exec(ctx,
+			"INSERT INTO trip_status_history (trip_id, from_status, to_status, changed_at) VALUES ($1, NULL, 'active', now())",
+			tripID); err != nil {
 			return err
 		}
-		if inside != 1 {
-			return fmt.Errorf("expected row inside transaction, got %d", inside)
+		var insideTrips, insideHistory int
+		if err := exec.QueryRow(ctx, "SELECT count(*) FROM trips WHERE id = $1", tripID).Scan(&insideTrips); err != nil {
+			return err
+		}
+		if err := exec.QueryRow(ctx, "SELECT count(*) FROM trip_status_history WHERE trip_id = $1", tripID).Scan(&insideHistory); err != nil {
+			return err
+		}
+		if insideTrips != 1 || insideHistory != 1 {
+			return fmt.Errorf("expected rows inside transaction, got trips=%d history=%d", insideTrips, insideHistory)
 		}
 		return errors.New("force rollback")
 	})
@@ -148,12 +157,15 @@ func TestRepositoryTransactionRollback(t *testing.T) {
 		t.Fatal("expected error")
 	}
 
-	var count int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM trips WHERE id = $1", tripID).Scan(&count); err != nil {
-		t.Fatalf("check rolled back row: %v", err)
+	var tripsCount, historyCount int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM trips WHERE id = $1", tripID).Scan(&tripsCount); err != nil {
+		t.Fatalf("check rolled back trip: %v", err)
 	}
-	if count != 0 {
-		t.Fatalf("row survived rollback: %d", count)
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM trip_status_history WHERE trip_id = $1", tripID).Scan(&historyCount); err != nil {
+		t.Fatalf("check rolled back history: %v", err)
+	}
+	if tripsCount != 0 || historyCount != 0 {
+		t.Fatalf("rows survived rollback: trips=%d history=%d", tripsCount, historyCount)
 	}
 }
 
