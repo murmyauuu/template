@@ -5,6 +5,7 @@ package trip
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -104,19 +105,40 @@ func TestRepositoryFinish(t *testing.T) {
 func TestRepositoryTransactionRollback(t *testing.T) {
 	pool := openTestPool(t)
 	tx := transaction.NewTxManager(pool, 5*time.Second)
+	ctx := context.Background()
 
-	err := tx.Do(context.Background(), func(ctx context.Context) error {
-		_, err := pool.Exec(ctx, "INSERT INTO trips (id, user_id, driver_id, start_latitude, start_longitude, end_latitude, end_longitude, price, status, started_at) VALUES ($1,$2,$3,1,2,3,4,10,'active',now())",
-			uuid.New(), uuid.New(), uuid.New())
-		if err != nil {
+	tripID, userID, driverID := uuid.New(), uuid.New(), uuid.New()
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM trips WHERE id = $1", tripID)
+	})
+
+	err := tx.Do(ctx, func(ctx context.Context) error {
+		exec := transaction.ExecutorFromContext(ctx, pool)
+		if _, err := exec.Exec(ctx,
+			"INSERT INTO trips (id, user_id, driver_id, start_latitude, start_longitude, end_latitude, end_longitude, price, status, started_at) VALUES ($1,$2,$3,1,2,3,4,10,'active',now())",
+			tripID, userID, driverID); err != nil {
 			return err
+		}
+		var inside int
+		if err := exec.QueryRow(ctx, "SELECT count(*) FROM trips WHERE id = $1", tripID).Scan(&inside); err != nil {
+			return err
+		}
+		if inside != 1 {
+			return fmt.Errorf("expected row inside transaction, got %d", inside)
 		}
 		return errors.New("force rollback")
 	})
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	// The count should not have increased permanently (rollback). Hard to assert exact count, but no panic.
+
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM trips WHERE id = $1", tripID).Scan(&count); err != nil {
+		t.Fatalf("check rolled back row: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("row survived rollback: %d", count)
+	}
 }
 
 func TestRepositoryGetNotFound(t *testing.T) {
