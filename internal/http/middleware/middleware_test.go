@@ -1,7 +1,10 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -107,5 +110,22 @@ func TestRecoverConvertsPanicBeforeReturning(t *testing.T) {
 
 	if rec.Status() != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Status())
+	}
+}
+
+func TestLoggingUsesServiceFromBaseLogger(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil)).With("service", "trip-service")
+	handler := Logging(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/trips", nil))
+
+	var record map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
+		t.Fatalf("decode log record: %v", err)
+	}
+	if record["service"] != "trip-service" {
+		t.Fatalf("service = %v, want trip-service", record["service"])
 	}
 }

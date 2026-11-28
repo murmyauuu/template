@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -78,10 +79,16 @@ func Setup(ctx context.Context, cfg Config) (*slog.Logger, func(context.Context)
 
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 
-	handler := newTraceHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
-	logger := slog.New(handler)
+	logger := newLogger(os.Stdout, cfg.LogLevel, cfg.ServiceName)
 
 	return logger, shutdown, nil
+}
+
+// newLogger добавляет service один раз к базовому логгеру: поле присутствует
+// во всех записях, включая бизнес-события и panic recovered.
+func newLogger(w io.Writer, level slog.Level, service string) *slog.Logger {
+	handler := newTraceHandler(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level}))
+	return slog.New(handler).With("service", service)
 }
 
 func samplerFrom(name string) sdktrace.Sampler {

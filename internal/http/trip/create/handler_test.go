@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -23,6 +26,7 @@ const (
 	priceKey      = "price"
 	latitudeKey   = "latitude"
 	longitudeKey  = "longitude"
+	tripsPath     = "/api/v1/trips"
 )
 
 type fakeUsecase struct {
@@ -52,7 +56,7 @@ func TestHandlerCreateSuccess(t *testing.T) {
 		priceKey:      100,
 	}
 	b, _ := json.Marshal(body)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/trips", bytes.NewReader(b))
+	req := httptest.NewRequest(http.MethodPost, tripsPath, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 	h.CreateTrip(rr, req, api.CreateTripParams{})
@@ -73,7 +77,7 @@ func TestHandlerCreateSuccess(t *testing.T) {
 
 func TestHandlerCreateInvalidBody(t *testing.T) {
 	h := &Handler{Usecase: &fakeUsecase{}}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/trips", bytes.NewReader([]byte("{bad")))
+	req := httptest.NewRequest(http.MethodPost, tripsPath, bytes.NewReader([]byte("{bad")))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 	h.CreateTrip(rr, req, api.CreateTripParams{})
@@ -93,7 +97,7 @@ func TestHandlerCreateDriverBusy(t *testing.T) {
 		priceKey:      100,
 	}
 	b, _ := json.Marshal(body)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/trips", bytes.NewReader(b))
+	req := httptest.NewRequest(http.MethodPost, tripsPath, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 	h.CreateTrip(rr, req, api.CreateTripParams{})
@@ -114,7 +118,7 @@ func TestHandlerCreateDomainValidationError(t *testing.T) {
 		priceKey:      -1,
 	}
 	b, _ := json.Marshal(body)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/trips", bytes.NewReader(b))
+	req := httptest.NewRequest(http.MethodPost, tripsPath, bytes.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 	h.CreateTrip(rr, req, api.CreateTripParams{})
@@ -128,5 +132,59 @@ func TestHandlerCreateDomainValidationError(t *testing.T) {
 	}
 	if problem.Code != "invalid_request" {
 		t.Fatalf("code = %q, want invalid_request", problem.Code)
+	}
+}
+
+func TestHandlerCreateClientErrorIsNotLoggedAsError(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	fu := &fakeUsecase{err: tripdomain.ErrDriverBusy}
+	h := &Handler{Usecase: fu, Logger: logger}
+
+	body := map[string]any{
+		userIDKey:     uuid.New().String(),
+		driverIDKey:   uuid.New().String(),
+		startPointKey: map[string]float64{latitudeKey: 1, longitudeKey: 2},
+		endPointKey:   map[string]float64{latitudeKey: 3, longitudeKey: 4},
+		priceKey:      100,
+	}
+	b, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, tripsPath, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.CreateTrip(rr, req, api.CreateTripParams{})
+
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", rr.Code)
+	}
+	if strings.Contains(logs.String(), `"level":"ERROR"`) {
+		t.Fatalf("client error logged at ERROR level: %s", logs.String())
+	}
+}
+
+func TestHandlerCreateServerErrorIsLoggedAsError(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	fu := &fakeUsecase{err: errors.New("db down")}
+	h := &Handler{Usecase: fu, Logger: logger}
+
+	body := map[string]any{
+		userIDKey:     uuid.New().String(),
+		driverIDKey:   uuid.New().String(),
+		startPointKey: map[string]float64{latitudeKey: 1, longitudeKey: 2},
+		endPointKey:   map[string]float64{latitudeKey: 3, longitudeKey: 4},
+		priceKey:      100,
+	}
+	b, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, tripsPath, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.CreateTrip(rr, req, api.CreateTripParams{})
+
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rr.Code)
+	}
+	if !strings.Contains(logs.String(), `"level":"ERROR"`) {
+		t.Fatalf("server error was not logged at ERROR level: %s", logs.String())
 	}
 }

@@ -36,7 +36,7 @@ func (h *Handler) CreateTrip(w http.ResponseWriter, r *http.Request, params api.
 		status, body := domainerror.Problem(err)
 		body.Instance = &r.URL.Path
 		httpx.WriteProblem(w, status, body)
-		if h.Logger != nil {
+		if status >= http.StatusInternalServerError && h.Logger != nil {
 			h.Logger.ErrorContext(r.Context(), "trip operation failed", "error", err)
 		}
 		return

@@ -26,7 +26,6 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 				level = slog.LevelError
 			}
 			attrs := []slog.Attr{
-				slog.String("service", "trip-service"),
 				slog.String("method", r.Method),
 				slog.String("route", route),
 				slog.Int("status", rec.Status()),
