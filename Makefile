@@ -17,7 +17,8 @@ run:
 	$(GO) run ./cmd/trip-service
 
 test:
-	$(GO) test -race ./...
+	$(GO) test -race -covermode=atomic -coverprofile=coverage.out -coverpkg=./internal/domain/...,./internal/usecase/... ./...
+	@$(GO) tool cover -func=coverage.out | tail -n 1
 
 test-integration:
 	$(GO) test -tags integration -race ./...

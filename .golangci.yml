@@ -69,6 +69,18 @@ linters:
               desc: usecase работает через интерфейсы, а не через драйвер бд
             - pkg: github.com/Masterminds/squirrel
               desc: usecase не строит SQL
+            - pkg: go.opentelemetry.io/otel
+              desc: usecase не знает про телеметрию, метрики приходят через интерфейсы
+            - pkg: github.com/murmyauuu/template/internal/generated
+              desc: usecase не использует сгенерированный код напрямую
+        http:
+          files:
+            - "**/internal/http/**"
+          deny:
+            - pkg: github.com/murmyauuu/template/internal/repository
+              desc: транспорт работает через usecase, а не через репозиторий
+            - pkg: github.com/murmyauuu/template/internal/infra
+              desc: транспорт не знает про инфраструктуру
 
     # Запрещает обращения через идентификатор с подчёркиванием, поэтому пакеты
     # называем без snake_case: internal/adapter/http, а не internal/adapter/http_server.
