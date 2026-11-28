@@ -70,15 +70,9 @@ func (u *Usecase) Execute(ctx context.Context, in Input, key *uuid.UUID) (Output
 		if err != nil {
 			return fmt.Errorf("generate trip ID: %w", err)
 		}
-		value := domaintrip.Trip{
-			Id:         id,
-			UserId:     in.UserId,
-			DriverId:   in.DriverId,
-			StartPoint: in.StartPoint,
-			EndPoint:   in.EndPoint,
-			Price:      in.Price,
-			Status:     domaintrip.StatusActive,
-			StartedAt:  time.Now().UTC().Truncate(time.Microsecond),
+		value, err := domaintrip.NewTrip(id, in.UserId, in.DriverId, in.StartPoint, in.EndPoint, in.Price, time.Now())
+		if err != nil {
+			return fmt.Errorf("build trip: %w", err)
 		}
 		created, err = u.repo.Create(ctx, value)
 		if err != nil {

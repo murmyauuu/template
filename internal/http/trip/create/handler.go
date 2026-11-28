@@ -10,8 +10,6 @@ import (
 	"mime"
 	"net/http"
 
-	"github.com/google/uuid"
-
 	"github.com/murmyauuu/template/api"
 	domaintrip "github.com/murmyauuu/template/internal/domain/trip"
 	httpx "github.com/murmyauuu/template/internal/http"
@@ -77,10 +75,6 @@ func decodeTripData(ctx context.Context, w http.ResponseWriter, r *http.Request)
 	if err := json.Unmarshal(body, &data); err != nil {
 		return api.TripData{}, fmt.Errorf("decode trip: %w", err)
 	}
-	if data.UserId == uuid.Nil || data.DriverId == uuid.Nil || data.Price < 0 ||
-		!validCoordinates(data.StartPoint) || !validCoordinates(data.EndPoint) {
-		return api.TripData{}, fmt.Errorf("trip fields are outside allowed values")
-	}
 	return data, nil
 }
 
@@ -96,8 +90,4 @@ func requiredObject(raw json.RawMessage, names ...string) (map[string]json.RawMe
 		}
 	}
 	return fields, true
-}
-
-func validCoordinates(value api.Coordinates) bool {
-	return value.Latitude >= -90 && value.Latitude <= 90 && value.Longitude >= -180 && value.Longitude <= 180
 }

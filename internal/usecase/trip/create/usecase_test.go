@@ -199,3 +199,37 @@ func TestCreateIdempotencyFresh(t *testing.T) {
 		t.Fatal("expected fresh=true")
 	}
 }
+
+func TestCreateValidationError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	repo := NewMocktripRepository(ctrl)
+	tx := NewMocktxManager(ctrl)
+	history := NewMockhistoryRepository(ctrl)
+	idem := NewMockidempotencyRepository(ctrl)
+	metrics := NewMocktripMetrics(ctrl)
+
+	uc := create.New(repo, tx, history, idem, time.Hour, metrics, nil)
+
+	in := create.Input{
+		UserId:     uuid.Nil,
+		DriverId:   uuid.New(),
+		StartPoint: tripdomain.Coordinates{Latitude: 1, Longitude: 2},
+		EndPoint:   tripdomain.Coordinates{Latitude: 3, Longitude: 4},
+		Price:      100,
+	}
+
+	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
+		return fn(ctx)
+	})
+
+	_, err := uc.Execute(context.Background(), in, nil)
+	var ve tripdomain.ValidationError
+	if !errors.As(err, &ve) {
+		t.Fatalf("err = %v, want ValidationError", err)
+	}
+	if ve.Field != "user_id" {
+		t.Fatalf("field = %q, want user_id", ve.Field)
+	}
+}

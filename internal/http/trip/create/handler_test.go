@@ -16,30 +16,40 @@ import (
 )
 
 const (
-	latitudeKey  = "latitude"
-	longitudeKey = "longitude"
+	userIDKey     = "user_id"
+	driverIDKey   = "driver_id"
+	startPointKey = "start_point"
+	endPointKey   = "end_point"
+	priceKey      = "price"
+	latitudeKey   = "latitude"
+	longitudeKey  = "longitude"
 )
 
 type fakeUsecase struct {
-	out uc.Output
-	err error
+	out    uc.Output
+	err    error
+	in     uc.Input
+	called bool
 }
 
 func (f *fakeUsecase) Execute(ctx context.Context, in uc.Input, key *uuid.UUID) (uc.Output, error) {
+	f.in = in
+	f.called = true
 	return f.out, f.err
 }
 
 func TestHandlerCreateSuccess(t *testing.T) {
 	id := uuid.New()
+	userID, driverID := uuid.New(), uuid.New()
 	fu := &fakeUsecase{out: uc.Output{Trip: tripdomain.Trip{Id: id, Status: tripdomain.StatusActive}, Fresh: true}}
 	h := &Handler{Usecase: fu}
 
 	body := map[string]any{
-		"user_id":     uuid.New().String(),
-		"driver_id":   uuid.New().String(),
-		"start_point": map[string]float64{latitudeKey: 1, longitudeKey: 2},
-		"end_point":   map[string]float64{latitudeKey: 3, longitudeKey: 4},
-		"price":       100,
+		userIDKey:     userID.String(),
+		driverIDKey:   driverID.String(),
+		startPointKey: map[string]float64{latitudeKey: 1, longitudeKey: 2},
+		endPointKey:   map[string]float64{latitudeKey: 3, longitudeKey: 4},
+		priceKey:      100,
 	}
 	b, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/trips", bytes.NewReader(b))
@@ -48,6 +58,16 @@ func TestHandlerCreateSuccess(t *testing.T) {
 	h.CreateTrip(rr, req, api.CreateTripParams{})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201", rr.Code)
+	}
+	if !fu.called {
+		t.Fatal("usecase was not called")
+	}
+	if fu.in.UserId != userID || fu.in.DriverId != driverID || fu.in.Price != 100 {
+		t.Fatalf("parsed input mismatch: %+v", fu.in)
+	}
+	if fu.in.StartPoint.Latitude != 1 || fu.in.StartPoint.Longitude != 2 ||
+		fu.in.EndPoint.Latitude != 3 || fu.in.EndPoint.Longitude != 4 {
+		t.Fatalf("parsed coordinates mismatch: %+v", fu.in)
 	}
 }
 
@@ -66,11 +86,11 @@ func TestHandlerCreateDriverBusy(t *testing.T) {
 	fu := &fakeUsecase{err: tripdomain.ErrDriverBusy}
 	h := &Handler{Usecase: fu}
 	body := map[string]any{
-		"user_id":     uuid.New().String(),
-		"driver_id":   uuid.New().String(),
-		"start_point": map[string]float64{latitudeKey: 1, longitudeKey: 2},
-		"end_point":   map[string]float64{latitudeKey: 3, longitudeKey: 4},
-		"price":       100,
+		userIDKey:     uuid.New().String(),
+		driverIDKey:   uuid.New().String(),
+		startPointKey: map[string]float64{latitudeKey: 1, longitudeKey: 2},
+		endPointKey:   map[string]float64{latitudeKey: 3, longitudeKey: 4},
+		priceKey:      100,
 	}
 	b, _ := json.Marshal(body)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/trips", bytes.NewReader(b))
@@ -79,5 +99,34 @@ func TestHandlerCreateDriverBusy(t *testing.T) {
 	h.CreateTrip(rr, req, api.CreateTripParams{})
 	if rr.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409", rr.Code)
+	}
+}
+
+func TestHandlerCreateDomainValidationError(t *testing.T) {
+	fu := &fakeUsecase{err: tripdomain.ValidationError{Field: priceKey, Reason: "price must be non-negative"}}
+	h := &Handler{Usecase: fu}
+
+	body := map[string]any{
+		userIDKey:     uuid.New().String(),
+		driverIDKey:   uuid.New().String(),
+		startPointKey: map[string]float64{latitudeKey: 1, longitudeKey: 2},
+		endPointKey:   map[string]float64{latitudeKey: 3, longitudeKey: 4},
+		priceKey:      -1,
+	}
+	b, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/trips", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.CreateTrip(rr, req, api.CreateTripParams{})
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rr.Code)
+	}
+	var problem api.Problem
+	if err := json.Unmarshal(rr.Body.Bytes(), &problem); err != nil {
+		t.Fatalf("decode problem: %v", err)
+	}
+	if problem.Code != "invalid_request" {
+		t.Fatalf("code = %q, want invalid_request", problem.Code)
 	}
 }
