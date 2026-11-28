@@ -32,7 +32,10 @@
   (интерфейс usecase), `convert.go` (конвертация `api` ↔ `domain`).
 - `internal/http/domainerror/` — единый маппинг «доменная ошибка → HTTP-ответ»
   (`Problem`), один `switch` по `errors.Is`/`errors.As`.
-- `internal/http/middleware/` — `Recover → Tracing → Logging → Metrics`.
+- `internal/http/middleware/` — `Tracing (otelhttp) → Logging → Metrics → Recover`.
+  `Recover` стоит ближе всего к хендлеру: он превращает panic в обычный 500 до
+  возврата по цепочке, поэтому лог, статус спана и метрики успевают увидеть
+  итоговый код ответа.
 - `internal/repository/trip/` — репозиторий поездки и ключей идемпотентности,
   `convert.go` (маппинг squirrel ↔ `domain.Trip`).
 - `internal/infra/postgres/` — пул pgx + `Executor`/`ExecutorFromContext`.

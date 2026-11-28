@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/murmyauuu/template/api"
 	"github.com/murmyauuu/template/internal/config"
@@ -61,7 +60,6 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	history := trip.NewHistoryRepository(pool, cfg.Database.QueryTimeout)
 	idempotency := trip.NewIdempotencyRepository(pool, cfg.Database.QueryTimeout)
 
-	tracer := otelTracer()
 	meter := otelMeter()
 	metrics := telemetry.NewTripMetrics(meter)
 
@@ -83,10 +81,13 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	}
 
 	router := chi.NewRouter()
-	router.Use(middleware.Recover(logger))
-	router.Use(middleware.Tracing(tracer))
+	// Tracing (otelhttp) → Logging → Metrics → Recover → handler. Recover стоит
+	// ближе всего к хендлеру: при panic он превращает её в обычный 500, поэтому
+	// метрики, лог и статус спана успевают увидеть итоговый код ответа.
+	router.Use(middleware.Tracing)
 	router.Use(middleware.Logging(logger))
 	router.Use(middleware.Metrics(meter))
+	router.Use(middleware.Recover(logger))
 
 	api.HandlerFromMux(composite, router)
 
@@ -143,10 +144,6 @@ func (s *server) Ready(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, "application/json", api.HealthResponse{Status: api.Ok})
-}
-
-func otelTracer() trace.Tracer {
-	return otel.Tracer("trip-service")
 }
 
 func otelMeter() metric.Meter {
