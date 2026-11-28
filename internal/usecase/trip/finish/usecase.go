@@ -26,8 +26,14 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (domaintrip.Trip, e
 	finishedAt := time.Now().UTC().Truncate(time.Microsecond)
 	var finished domaintrip.Trip
 	err := u.tx.Do(ctx, func(ctx context.Context) error {
-		var err error
-		finished, err = u.repo.Finish(ctx, id, finishedAt)
+		value, err := u.repo.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := value.Finish(finishedAt); err != nil {
+			return err
+		}
+		finished, err = u.repo.SaveFinish(ctx, value)
 		if err != nil {
 			return err
 		}

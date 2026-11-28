@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
@@ -27,11 +28,17 @@ func TestFinishSuccess(t *testing.T) {
 	uc := finish.New(repo, tx, history, metrics, nil)
 
 	id := uuid.New()
-	finished := tripdomain.Trip{Id: id, Status: tripdomain.StatusCompleted}
+	active := tripdomain.Trip{Id: id, Status: tripdomain.StatusActive, StartedAt: time.Now()}
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 		return fn(ctx)
 	})
-	repo.EXPECT().Finish(gomock.Any(), id, gomock.Any()).Return(finished, nil)
+	repo.EXPECT().Get(gomock.Any(), id).Return(active, nil)
+	repo.EXPECT().SaveFinish(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, value tripdomain.Trip) (tripdomain.Trip, error) {
+		if value.Status != tripdomain.StatusCompleted || value.FinishedAt == nil {
+			t.Fatalf("domain transition was not applied: %+v", value)
+		}
+		return value, nil
+	})
 	history.EXPECT().Append(gomock.Any(), id, gomock.Any(), tripdomain.StatusCompleted, gomock.Any()).Return(nil)
 
 	got, err := uc.Execute(context.Background(), id)
@@ -58,7 +65,7 @@ func TestFinishAlreadyCompleted(t *testing.T) {
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 		return fn(ctx)
 	})
-	repo.EXPECT().Finish(gomock.Any(), id, gomock.Any()).Return(tripdomain.Trip{}, tripdomain.ErrTripCompleted)
+	repo.EXPECT().Get(gomock.Any(), id).Return(tripdomain.Trip{Id: id, Status: tripdomain.StatusCompleted}, nil)
 
 	_, err := uc.Execute(context.Background(), id)
 	if !errors.Is(err, tripdomain.ErrTripCompleted) {
@@ -80,7 +87,7 @@ func TestFinishNotFound(t *testing.T) {
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 		return fn(ctx)
 	})
-	repo.EXPECT().Finish(gomock.Any(), id, gomock.Any()).Return(tripdomain.Trip{}, tripdomain.ErrTripNotFound)
+	repo.EXPECT().Get(gomock.Any(), id).Return(tripdomain.Trip{}, tripdomain.ErrTripNotFound)
 
 	_, err := uc.Execute(context.Background(), id)
 	if !errors.Is(err, tripdomain.ErrTripNotFound) {
@@ -105,7 +112,8 @@ func TestFinishNoEventWhenTransactionFails(t *testing.T) {
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 		return fn(ctx)
 	})
-	repo.EXPECT().Finish(gomock.Any(), id, gomock.Any()).Return(tripdomain.Trip{Id: id, Status: tripdomain.StatusCompleted}, nil)
+	repo.EXPECT().Get(gomock.Any(), id).Return(tripdomain.Trip{Id: id, Status: tripdomain.StatusActive, StartedAt: time.Now()}, nil)
+	repo.EXPECT().SaveFinish(gomock.Any(), gomock.Any()).Return(tripdomain.Trip{Id: id, Status: tripdomain.StatusCompleted}, nil)
 	history.EXPECT().Append(gomock.Any(), id, gomock.Any(), tripdomain.StatusCompleted, gomock.Any()).Return(errors.New("history down"))
 
 	if _, err := uc.Execute(context.Background(), id); err == nil {

@@ -12,7 +12,7 @@ import (
 
 type tripRepository interface {
 	Get(ctx context.Context, id uuid.UUID) (domaintrip.Trip, error)
-	Finish(ctx context.Context, id uuid.UUID, finishedAt time.Time) (domaintrip.Trip, error)
+	SaveFinish(ctx context.Context, value domaintrip.Trip) (domaintrip.Trip, error)
 }
 
 type txManager interface {

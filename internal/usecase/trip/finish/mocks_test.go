@@ -43,21 +43,6 @@ func (m *MocktripRepository) EXPECT() *MocktripRepositoryMockRecorder {
 	return m.recorder
 }
 
-// Finish mocks base method.
-func (m *MocktripRepository) Finish(ctx context.Context, id uuid.UUID, finishedAt time.Time) (trip.Trip, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Finish", ctx, id, finishedAt)
-	ret0, _ := ret[0].(trip.Trip)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// Finish indicates an expected call of Finish.
-func (mr *MocktripRepositoryMockRecorder) Finish(ctx, id, finishedAt any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Finish", reflect.TypeOf((*MocktripRepository)(nil).Finish), ctx, id, finishedAt)
-}
-
 // Get mocks base method.
 func (m *MocktripRepository) Get(ctx context.Context, id uuid.UUID) (trip.Trip, error) {
 	m.ctrl.T.Helper()
@@ -71,6 +56,21 @@ func (m *MocktripRepository) Get(ctx context.Context, id uuid.UUID) (trip.Trip, 
 func (mr *MocktripRepositoryMockRecorder) Get(ctx, id any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MocktripRepository)(nil).Get), ctx, id)
+}
+
+// SaveFinish mocks base method.
+func (m *MocktripRepository) SaveFinish(ctx context.Context, value trip.Trip) (trip.Trip, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SaveFinish", ctx, value)
+	ret0, _ := ret[0].(trip.Trip)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SaveFinish indicates an expected call of SaveFinish.
+func (mr *MocktripRepositoryMockRecorder) SaveFinish(ctx, value any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SaveFinish", reflect.TypeOf((*MocktripRepository)(nil).SaveFinish), ctx, value)
 }
 
 // MocktxManager is a mock of txManager interface.

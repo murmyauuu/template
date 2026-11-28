@@ -81,25 +81,41 @@ func TestRepositoryFinish(t *testing.T) {
 		Status:     domaintrip.StatusActive,
 		StartedAt:  time.Now().UTC().Truncate(time.Microsecond),
 	}
-	if _, err := repo.Create(context.Background(), tr); err != nil {
+	ctx := context.Background()
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM trips WHERE id = $1", tr.Id)
+	})
+	if _, err := repo.Create(ctx, tr); err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	finished, err := repo.Finish(context.Background(), tr.Id, time.Now().UTC())
+
+	first, err := repo.Get(ctx, tr.Id)
 	if err != nil {
-		t.Fatalf("finish: %v", err)
+		t.Fatalf("get first: %v", err)
+	}
+	// Вторая копия той же активной поездки имитирует параллельный finish.
+	stale, err := repo.Get(ctx, tr.Id)
+	if err != nil {
+		t.Fatalf("get second: %v", err)
+	}
+	finishedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if err := first.Finish(finishedAt); err != nil {
+		t.Fatalf("domain finish: %v", err)
+	}
+	if err := stale.Finish(finishedAt); err != nil {
+		t.Fatalf("domain finish on stale copy: %v", err)
+	}
+
+	finished, err := repo.SaveFinish(ctx, first)
+	if err != nil {
+		t.Fatalf("save finish: %v", err)
 	}
 	if finished.Status != domaintrip.StatusCompleted {
 		t.Fatalf("status = %v", finished.Status)
 	}
-
-	// finishing again should fail
-	_, err = repo.Finish(context.Background(), tr.Id, time.Now().UTC())
-	if err != domaintrip.ErrTripCompleted {
-		t.Fatalf("expected ErrTripCompleted, got %v", err)
+	if _, err := repo.SaveFinish(ctx, stale); !errors.Is(err, domaintrip.ErrTripCompleted) {
+		t.Fatalf("expected ErrTripCompleted on concurrent finish, got %v", err)
 	}
-
-	ctx := context.Background()
-	_, _ = pool.Exec(ctx, "DELETE FROM trips WHERE id = $1", tr.Id)
 }
 
 func TestRepositoryTransactionRollback(t *testing.T) {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -39,25 +38,32 @@ func (r *Repository) Create(ctx context.Context, value domaintrip.Trip) (domaint
 	return created, nil
 }
 
-func (r *Repository) Finish(ctx context.Context, id uuid.UUID, finishedAt time.Time) (domaintrip.Trip, error) {
+// SaveFinish сохраняет уже выполненный доменным методом переход. Условие
+// status = active остаётся: если завершение выиграла другая транзакция, UPDATE
+// не найдёт строку, и мы вернём ErrTripCompleted.
+func (r *Repository) SaveFinish(ctx context.Context, value domaintrip.Trip) (domaintrip.Trip, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
+	finishedAt := time.Time{}
+	if value.FinishedAt != nil {
+		finishedAt = *value.FinishedAt
+	}
 	query, args, err := sq.Update("trips").
-		Set("status", domaintrip.StatusCompleted).Set("finished_at", finishedAt).Set("updated_at", finishedAt).
-		Where(sq.Eq{"id": id, "status": domaintrip.StatusActive}).
+		Set("status", value.Status).Set("finished_at", finishedAt).Set("updated_at", finishedAt).
+		Where(sq.Eq{"id": value.Id, "status": domaintrip.StatusActive}).
 		Suffix("RETURNING " + tripColumns).PlaceholderFormat(sq.Dollar).ToSql()
 	if err != nil {
-		return domaintrip.Trip{}, fmt.Errorf("build finish trip query: %w", err)
+		return domaintrip.Trip{}, fmt.Errorf("build save finish query: %w", err)
 	}
-	value, err := scanTrip(transaction.ExecutorFromContext(ctx, r.pool).QueryRow(ctx, query, args...))
+	saved, err := scanTrip(transaction.ExecutorFromContext(ctx, r.pool).QueryRow(ctx, query, args...))
 	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := r.Get(ctx, id); err != nil {
+		if _, err := r.Get(ctx, value.Id); err != nil {
 			return domaintrip.Trip{}, err
 		}
 		return domaintrip.Trip{}, domaintrip.ErrTripCompleted
 	}
 	if err != nil {
-		return domaintrip.Trip{}, fmt.Errorf("finish trip: %w", err)
+		return domaintrip.Trip{}, fmt.Errorf("save finish trip: %w", err)
 	}
-	return value, nil
+	return saved, nil
 }

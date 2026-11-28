@@ -2,7 +2,6 @@ package trip
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -12,5 +11,5 @@ import (
 type TripRepository interface {
 	Create(ctx context.Context, value domaintrip.Trip) (domaintrip.Trip, error)
 	Get(ctx context.Context, id uuid.UUID) (domaintrip.Trip, error)
-	Finish(ctx context.Context, id uuid.UUID, finishedAt time.Time) (domaintrip.Trip, error)
+	SaveFinish(ctx context.Context, value domaintrip.Trip) (domaintrip.Trip, error)
 }
