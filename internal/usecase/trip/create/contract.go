@@ -28,3 +28,9 @@ type idempotencyRepository interface {
 	Save(ctx context.Context, key uuid.UUID, value domaintrip.Trip) error
 	Prune(ctx context.Context, currentKey uuid.UUID) error
 }
+
+// tripMetrics отделяет бизнес-метрику от SDK телеметрии: в тесте вместо
+// глобального meter provider достаточно gomock-ожидания вызова.
+type tripMetrics interface {
+	TripCreated(ctx context.Context)
+}

@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/metric"
 
 	domaintrip "github.com/murmyauuu/template/internal/domain/trip"
 )
@@ -35,13 +33,11 @@ type Usecase struct {
 	idempotency    idempotencyRepository
 	idempotencyTTL time.Duration
 	logger         *slog.Logger
-	created        metric.Int64Counter
+	metrics        tripMetrics
 }
 
-func New(repo tripRepository, tx txManager, history historyRepository, idempotency idempotencyRepository, ttl time.Duration, logger *slog.Logger) *Usecase {
-	meter := otel.Meter("trip-service")
-	created, _ := meter.Int64Counter("tripgo.trips.created")
-	return &Usecase{repo: repo, tx: tx, history: history, idempotency: idempotency, idempotencyTTL: ttl, logger: logger, created: created}
+func New(repo tripRepository, tx txManager, history historyRepository, idempotency idempotencyRepository, ttl time.Duration, metrics tripMetrics, logger *slog.Logger) *Usecase {
+	return &Usecase{repo: repo, tx: tx, history: history, idempotency: idempotency, idempotencyTTL: ttl, metrics: metrics, logger: logger}
 }
 
 func (u *Usecase) Execute(ctx context.Context, in Input, key *uuid.UUID) (Output, error) {
@@ -88,7 +84,7 @@ func (u *Usecase) Execute(ctx context.Context, in Input, key *uuid.UUID) (Output
 		if err != nil {
 			return err
 		}
-		u.created.Add(ctx, 1)
+		u.metrics.TripCreated(ctx)
 		if u.logger != nil {
 			u.logger.InfoContext(ctx, "trip created", "trip_id", created.Id.String())
 		}

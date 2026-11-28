@@ -21,8 +21,10 @@ func TestCreateSuccess(t *testing.T) {
 	tx := NewMocktxManager(ctrl)
 	history := NewMockhistoryRepository(ctrl)
 	idem := NewMockidempotencyRepository(ctrl)
+	metrics := NewMocktripMetrics(ctrl)
+	metrics.EXPECT().TripCreated(gomock.Any())
 
-	uc := create.New(repo, tx, history, idem, time.Hour, nil)
+	uc := create.New(repo, tx, history, idem, time.Hour, metrics, nil)
 
 	in := create.Input{
 		UserId:     uuid.New(),
@@ -61,8 +63,9 @@ func TestCreateDriverBusy(t *testing.T) {
 	tx := NewMocktxManager(ctrl)
 	history := NewMockhistoryRepository(ctrl)
 	idem := NewMockidempotencyRepository(ctrl)
+	metrics := NewMocktripMetrics(ctrl)
 
-	uc := create.New(repo, tx, history, idem, time.Hour, nil)
+	uc := create.New(repo, tx, history, idem, time.Hour, metrics, nil)
 
 	in := create.Input{UserId: uuid.New(), DriverId: uuid.New(), Price: 10}
 
@@ -86,7 +89,7 @@ func TestCreateRepoError(t *testing.T) {
 	history := NewMockhistoryRepository(ctrl)
 	idem := NewMockidempotencyRepository(ctrl)
 
-	uc := create.New(repo, tx, history, idem, time.Hour, nil)
+	uc := create.New(repo, tx, history, idem, time.Hour, nil, nil)
 
 	in := create.Input{UserId: uuid.New(), DriverId: uuid.New(), Price: 10}
 
@@ -110,7 +113,7 @@ func TestCreateIdempotencyReplay(t *testing.T) {
 	history := NewMockhistoryRepository(ctrl)
 	idem := NewMockidempotencyRepository(ctrl)
 
-	uc := create.New(repo, tx, history, idem, time.Hour, nil)
+	uc := create.New(repo, tx, history, idem, time.Hour, nil, nil)
 
 	in := create.Input{UserId: uuid.New(), DriverId: uuid.New(), Price: 10}
 	key := uuid.New()
@@ -144,7 +147,7 @@ func TestCreateIdempotencyConflict(t *testing.T) {
 	history := NewMockhistoryRepository(ctrl)
 	idem := NewMockidempotencyRepository(ctrl)
 
-	uc := create.New(repo, tx, history, idem, time.Hour, nil)
+	uc := create.New(repo, tx, history, idem, time.Hour, nil, nil)
 
 	in := create.Input{UserId: uuid.New(), DriverId: uuid.New(), Price: 10}
 	key := uuid.New()
@@ -170,8 +173,10 @@ func TestCreateIdempotencyFresh(t *testing.T) {
 	tx := NewMocktxManager(ctrl)
 	history := NewMockhistoryRepository(ctrl)
 	idem := NewMockidempotencyRepository(ctrl)
+	metrics := NewMocktripMetrics(ctrl)
+	metrics.EXPECT().TripCreated(gomock.Any())
 
-	uc := create.New(repo, tx, history, idem, time.Hour, nil)
+	uc := create.New(repo, tx, history, idem, time.Hour, metrics, nil)
 
 	in := create.Input{UserId: uuid.New(), DriverId: uuid.New(), Price: 10}
 	key := uuid.New()

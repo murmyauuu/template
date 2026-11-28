@@ -6,24 +6,20 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/metric"
 
 	domaintrip "github.com/murmyauuu/template/internal/domain/trip"
 )
 
 type Usecase struct {
-	repo      tripRepository
-	tx        txManager
-	history   historyRepository
-	logger    *slog.Logger
-	completed metric.Int64Counter
+	repo    tripRepository
+	tx      txManager
+	history historyRepository
+	logger  *slog.Logger
+	metrics tripMetrics
 }
 
-func New(repo tripRepository, tx txManager, history historyRepository, logger *slog.Logger) *Usecase {
-	meter := otel.Meter("trip-service")
-	completed, _ := meter.Int64Counter("tripgo.trips.completed")
-	return &Usecase{repo: repo, tx: tx, history: history, logger: logger, completed: completed}
+func New(repo tripRepository, tx txManager, history historyRepository, metrics tripMetrics, logger *slog.Logger) *Usecase {
+	return &Usecase{repo: repo, tx: tx, history: history, metrics: metrics, logger: logger}
 }
 
 func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (domaintrip.Trip, error) {
@@ -35,7 +31,7 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (domaintrip.Trip, e
 		if err != nil {
 			return err
 		}
-		u.completed.Add(ctx, 1)
+		u.metrics.TripCompleted(ctx)
 		if u.logger != nil {
 			u.logger.InfoContext(ctx, "trip completed", "trip_id", id.String())
 		}

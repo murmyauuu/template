@@ -61,9 +61,13 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	history := trip.NewHistoryRepository(pool, cfg.Database.QueryTimeout)
 	idempotency := trip.NewIdempotencyRepository(pool, cfg.Database.QueryTimeout)
 
-	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, logger)
+	tracer := otelTracer()
+	meter := otelMeter()
+	metrics := telemetry.NewTripMetrics(meter)
+
+	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
 	getUC := ucget.New(repo)
-	finishUC := ucfinish.New(repo, tx, history, logger)
+	finishUC := ucfinish.New(repo, tx, history, metrics, logger)
 
 	createHandler := &tripcreate.Handler{Usecase: createUC, Logger: logger}
 	getHandler := &tripget.Handler{Usecase: getUC, Logger: logger}
@@ -77,9 +81,6 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		queryTimeout: cfg.Database.QueryTimeout,
 		logger:       logger,
 	}
-
-	tracer := otelTracer()
-	meter := otelMeter()
 
 	router := chi.NewRouter()
 	router.Use(middleware.Recover(logger))
