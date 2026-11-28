@@ -18,8 +18,8 @@ import (
 type Input struct {
 	UserId     uuid.UUID
 	DriverId   uuid.UUID
-	StartPoint domaintrip.Point
-	EndPoint   domaintrip.Point
+	StartPoint domaintrip.Coordinates
+	EndPoint   domaintrip.Coordinates
 	Price      int64
 }
 

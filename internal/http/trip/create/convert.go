@@ -10,8 +10,8 @@ func toInput(data api.TripData) uc.Input {
 	return uc.Input{
 		UserId:     data.UserId,
 		DriverId:   data.DriverId,
-		StartPoint: domaintrip.Point{Latitude: data.StartPoint.Latitude, Longitude: data.StartPoint.Longitude},
-		EndPoint:   domaintrip.Point{Latitude: data.EndPoint.Latitude, Longitude: data.EndPoint.Longitude},
+		StartPoint: domaintrip.Coordinates{Latitude: data.StartPoint.Latitude, Longitude: data.StartPoint.Longitude},
+		EndPoint:   domaintrip.Coordinates{Latitude: data.EndPoint.Latitude, Longitude: data.EndPoint.Longitude},
 		Price:      data.Price,
 	}
 }

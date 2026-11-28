@@ -27,8 +27,8 @@ func TestCreateSuccess(t *testing.T) {
 	in := create.Input{
 		UserId:     uuid.New(),
 		DriverId:   uuid.New(),
-		StartPoint: tripdomain.Point{Latitude: 1, Longitude: 2},
-		EndPoint:   tripdomain.Point{Latitude: 3, Longitude: 4},
+		StartPoint: tripdomain.Coordinates{Latitude: 1, Longitude: 2},
+		EndPoint:   tripdomain.Coordinates{Latitude: 3, Longitude: 4},
 		Price:      100,
 	}
 
