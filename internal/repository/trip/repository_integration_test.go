@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,12 +182,16 @@ func TestRepositoryGetNotFound(t *testing.T) {
 }
 
 func newActiveTrip(t *testing.T, pool *pgxpool.Pool, repo *Repository) domaintrip.Trip {
+	return newTripStartedAt(t, pool, repo, time.Now())
+}
+
+func newTripStartedAt(t *testing.T, pool *pgxpool.Pool, repo *Repository, startedAt time.Time) domaintrip.Trip {
 	t.Helper()
 	value, err := domaintrip.NewTrip(
 		uuid.New(), uuid.New(), uuid.New(),
 		domaintrip.Coordinates{Latitude: 1, Longitude: 2},
 		domaintrip.Coordinates{Latitude: 3, Longitude: 4},
-		100, time.Now(),
+		100, startedAt,
 	)
 	if err != nil {
 		t.Fatalf("build trip: %v", err)
@@ -301,5 +306,89 @@ func TestRepositorySavePositionRollback(t *testing.T) {
 	}
 	if last := lastPositionAt(t, pool, trip.Id); last.Valid {
 		t.Fatalf("last_position_at survived rollback: %v", last.Time)
+	}
+}
+
+func TestRepositoryStaleTrips(t *testing.T) {
+	pool := openTestPool(t)
+	repo := NewRepository(pool, 5*time.Second)
+	now := time.Now().UTC()
+	older := newTripStartedAt(t, pool, repo, now.Add(-3*time.Hour))
+	newer := newTripStartedAt(t, pool, repo, now.Add(-2*time.Hour))
+	fresh := newTripStartedAt(t, pool, repo, now.Add(-30*time.Second))
+	completed := newTripStartedAt(t, pool, repo, now.Add(-3*time.Hour))
+	finishedAt := now.Add(-time.Hour)
+	if _, err := repo.SaveFinish(context.Background(), domaintrip.Trip{
+		Id:         completed.Id,
+		Status:     domaintrip.StatusCompleted,
+		FinishedAt: &finishedAt,
+	}); err != nil {
+		t.Fatalf("finish trip: %v", err)
+	}
+	withPosition := newTripStartedAt(t, pool, repo, now.Add(-3*time.Hour))
+	savePosition(t, pool, repo, withPosition.Id, now.Add(-10*time.Second))
+
+	got, err := repo.StaleTrips(context.Background(), time.Minute)
+	if err != nil {
+		t.Fatalf("stale trips: %v", err)
+	}
+	if len(got) != 2 || got[0].Id != older.Id || got[1].Id != newer.Id {
+		t.Fatalf("stale trips = %+v, want [%s %s]", got, older.Id, newer.Id)
+	}
+	seen := make(map[uuid.UUID]bool, len(got))
+	for _, item := range got {
+		seen[item.Id] = true
+		if item.DriverId == uuid.Nil || item.LastActivity.IsZero() {
+			t.Fatalf("incomplete stale trip: %+v", item)
+		}
+	}
+	for _, absent := range []uuid.UUID{fresh.Id, completed.Id, withPosition.Id} {
+		if seen[absent] {
+			t.Fatalf("trip %s must not be selected", absent)
+		}
+	}
+}
+
+func TestRepositoryStaleTripsUsesIndex(t *testing.T) {
+	pool := openTestPool(t)
+	ctx := context.Background()
+	seedStart := time.Now().UTC()
+	const columns = "(id, user_id, driver_id, start_latitude, start_longitude, end_latitude, end_longitude, price, status, started_at)"
+	freshRows := "SELECT gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1, 2, 3, 4, 10, 'active', now() FROM generate_series(1, 2000)"
+	oldRows := "SELECT gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 1, 2, 3, 4, 10, 'active', now() - interval '1 hour' FROM generate_series(1, 20)"
+	for _, rows := range []string{freshRows, oldRows} {
+		if _, err := pool.Exec(ctx, "INSERT INTO trips "+columns+" "+rows); err != nil {
+			t.Fatalf("seed trips: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM trips WHERE created_at >= $1", seedStart)
+	})
+	if _, err := pool.Exec(ctx, "ANALYZE trips"); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+
+	explain := "EXPLAIN (ANALYZE) SELECT id, driver_id, COALESCE(last_position_at, started_at) FROM trips " +
+		"WHERE status = 'active' AND COALESCE(last_position_at, started_at) < now() - make_interval(secs => 60) " +
+		"ORDER BY COALESCE(last_position_at, started_at) ASC, id ASC"
+	rows, err := pool.Query(ctx, explain)
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("scan explain: %v", err)
+		}
+		plan.WriteString(line)
+		plan.WriteString("\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate explain: %v", err)
+	}
+	if !strings.Contains(plan.String(), "trips_stale_polling_idx") || strings.Contains(plan.String(), "Seq Scan on trips") {
+		t.Fatalf("unexpected plan:\n%s", plan.String())
 	}
 }
