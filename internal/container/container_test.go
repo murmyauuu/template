@@ -1,7 +1,9 @@
 package container
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,6 +31,40 @@ func (s *positionServer) CreateTripPosition(w http.ResponseWriter, _ *http.Reque
 func (s *positionServer) ListTripPositions(w http.ResponseWriter, _ *http.Request, _ api.TripId) {
 	s.listed = true
 	w.WriteHeader(http.StatusOK)
+}
+
+func TestBackgroundStopOrder(t *testing.T) {
+	events := make([]string, 0, 5)
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &backgroundJobs{
+		stopScan: func(context.Context) error {
+			events = append(events, "scan")
+			return errors.New("scanner stop failed")
+		},
+		closeQueue: func() { events = append(events, "queue") },
+		stopWorkers: func(context.Context) error {
+			events = append(events, "workers")
+			return nil
+		},
+		cancelWorkers: func() {
+			cancel()
+			events = append(events, "cancel")
+		},
+		closeGateway: func() { events = append(events, "gateway") },
+	}
+
+	if err := b.stop(ctx); err == nil {
+		t.Fatal("expected scanner stop error to be joined")
+	}
+	want := []string{"scan", "queue", "workers", "cancel", "gateway"}
+	if len(events) != len(want) {
+		t.Fatalf("events = %v", events)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+	}
 }
 
 func TestRouterWiresPositionHandlers(t *testing.T) {

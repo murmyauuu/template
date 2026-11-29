@@ -69,3 +69,8 @@ func (g *Gateway) RequestPosition(ctx context.Context, driverID, tripID uuid.UUI
 		return fmt.Errorf("%w: status %d", positions.ErrPushServer, resp.StatusCode)
 	}
 }
+
+// Close закрывает простаивающие соединения. Вызывается при остановке сервиса.
+func (g *Gateway) Close() {
+	g.client.CloseIdleConnections()
+}
