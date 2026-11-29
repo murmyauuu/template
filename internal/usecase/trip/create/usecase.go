@@ -93,6 +93,7 @@ func (u *Usecase) Execute(ctx context.Context, in Input, key *uuid.UUID) (Output
 	// транзакции в базе данных метрика и лог останутся «лишними».
 	if fresh {
 		u.metrics.TripCreated(ctx)
+		u.metrics.TripActivated(ctx)
 		if u.logger != nil {
 			u.logger.InfoContext(ctx, "trip created", "trip_id", created.Id.String())
 		}

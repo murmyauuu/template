@@ -240,6 +240,18 @@ func (m *MocktripMetrics) EXPECT() *MocktripMetricsMockRecorder {
 	return m.recorder
 }
 
+// TripActivated mocks base method.
+func (m *MocktripMetrics) TripActivated(ctx context.Context) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "TripActivated", ctx)
+}
+
+// TripActivated indicates an expected call of TripActivated.
+func (mr *MocktripMetricsMockRecorder) TripActivated(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TripActivated", reflect.TypeOf((*MocktripMetrics)(nil).TripActivated), ctx)
+}
+
 // TripCreated mocks base method.
 func (m *MocktripMetrics) TripCreated(ctx context.Context) {
 	m.ctrl.T.Helper()

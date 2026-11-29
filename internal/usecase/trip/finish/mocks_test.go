@@ -184,3 +184,15 @@ func (mr *MocktripMetricsMockRecorder) TripCompleted(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TripCompleted", reflect.TypeOf((*MocktripMetrics)(nil).TripCompleted), ctx)
 }
+
+// TripDeactivated mocks base method.
+func (m *MocktripMetrics) TripDeactivated(ctx context.Context) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "TripDeactivated", ctx)
+}
+
+// TripDeactivated indicates an expected call of TripDeactivated.
+func (mr *MocktripMetricsMockRecorder) TripDeactivated(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TripDeactivated", reflect.TypeOf((*MocktripMetrics)(nil).TripDeactivated), ctx)
+}

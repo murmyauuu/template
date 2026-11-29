@@ -44,6 +44,7 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (domaintrip.Trip, e
 		return domaintrip.Trip{}, err
 	}
 	u.metrics.TripCompleted(ctx)
+	u.metrics.TripDeactivated(ctx)
 	if u.logger != nil {
 		u.logger.InfoContext(ctx, "trip completed", "trip_id", id.String())
 	}

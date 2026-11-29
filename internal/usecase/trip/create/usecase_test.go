@@ -25,6 +25,7 @@ func TestCreateSuccess(t *testing.T) {
 	idem := NewMockidempotencyRepository(ctrl)
 	metrics := NewMocktripMetrics(ctrl)
 	metrics.EXPECT().TripCreated(gomock.Any())
+	metrics.EXPECT().TripActivated(gomock.Any())
 
 	uc := create.New(repo, tx, history, idem, time.Hour, metrics, nil)
 
@@ -177,6 +178,7 @@ func TestCreateIdempotencyFresh(t *testing.T) {
 	idem := NewMockidempotencyRepository(ctrl)
 	metrics := NewMocktripMetrics(ctrl)
 	metrics.EXPECT().TripCreated(gomock.Any())
+	metrics.EXPECT().TripActivated(gomock.Any())
 
 	uc := create.New(repo, tx, history, idem, time.Hour, metrics, nil)
 

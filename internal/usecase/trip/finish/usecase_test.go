@@ -24,6 +24,7 @@ func TestFinishSuccess(t *testing.T) {
 	history := NewMockhistoryRepository(ctrl)
 	metrics := NewMocktripMetrics(ctrl)
 	metrics.EXPECT().TripCompleted(gomock.Any())
+	metrics.EXPECT().TripDeactivated(gomock.Any())
 
 	uc := finish.New(repo, tx, history, metrics, nil)
 

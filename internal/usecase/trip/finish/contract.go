@@ -27,4 +27,5 @@ type historyRepository interface {
 // глобального meter provider достаточно gomock-ожидания вызова.
 type tripMetrics interface {
 	TripCompleted(ctx context.Context)
+	TripDeactivated(ctx context.Context)
 }

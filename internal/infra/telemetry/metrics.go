@@ -12,12 +12,16 @@ import (
 type TripMetrics struct {
 	created   metric.Int64Counter
 	completed metric.Int64Counter
+	active    metric.Int64UpDownCounter
 }
 
 func NewTripMetrics(meter metric.Meter) *TripMetrics {
 	created, _ := meter.Int64Counter("tripgo.trips.created")
 	completed, _ := meter.Int64Counter("tripgo.trips.completed")
-	return &TripMetrics{created: created, completed: completed}
+	active, _ := meter.Int64UpDownCounter("tripgo.trips.active",
+		metric.WithDescription("Number of trips currently in the active status."),
+	)
+	return &TripMetrics{created: created, completed: completed, active: active}
 }
 
 func (m *TripMetrics) TripCreated(ctx context.Context) {
@@ -26,4 +30,12 @@ func (m *TripMetrics) TripCreated(ctx context.Context) {
 
 func (m *TripMetrics) TripCompleted(ctx context.Context) {
 	m.completed.Add(ctx, 1)
+}
+
+func (m *TripMetrics) TripActivated(ctx context.Context) {
+	m.active.Add(ctx, 1)
+}
+
+func (m *TripMetrics) TripDeactivated(ctx context.Context) {
+	m.active.Add(ctx, -1)
 }

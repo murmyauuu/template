@@ -33,4 +33,5 @@ type idempotencyRepository interface {
 // глобального meter provider достаточно gomock-ожидания вызова.
 type tripMetrics interface {
 	TripCreated(ctx context.Context)
+	TripActivated(ctx context.Context)
 }
