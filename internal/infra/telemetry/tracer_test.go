@@ -7,7 +7,25 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+
+	positions "github.com/murmyauuu/template/internal/worker/positions"
 )
+
+func TestScannerTracerReturnsLink(t *testing.T) {
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()))
+	tracer := &ScannerTracer{tracer: provider.Tracer("test")}
+
+	ctx, finish := tracer.Start(context.Background())
+	link := tracer.Link(ctx)
+	finish(positions.ResultSuccess)
+
+	if link.TraceID == "" || link.SpanID == "" {
+		t.Fatalf("incomplete link: %+v", link)
+	}
+	if link.TraceFlags != 1 {
+		t.Fatalf("flags = %d", link.TraceFlags)
+	}
+}
 
 func TestWorkerTracerLinksToScannerSpan(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()

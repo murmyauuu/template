@@ -7,6 +7,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+
+	positions "github.com/murmyauuu/template/internal/worker/positions"
 )
 
 // WorkerTracer реализует интерфейс пакета воркеров, не заставляя его зависеть
@@ -44,5 +46,39 @@ func (t *WorkerTracer) Start(ctx context.Context, traceID, spanID string, flags 
 			span.SetStatus(codes.Error, result)
 		}
 		span.End()
+	}
+}
+
+// ScannerTracer создаёт спан одного цикла проверки. Его идентификаторы потом
+// передаются воркерам как link, а не как родительский спан.
+type ScannerTracer struct {
+	tracer trace.Tracer
+}
+
+func NewScannerTracer() *ScannerTracer {
+	return &ScannerTracer{tracer: otel.Tracer("trip-service")}
+}
+
+func (t *ScannerTracer) Start(ctx context.Context) (context.Context, func(string)) {
+	ctx, span := t.tracer.Start(ctx, "stale check", trace.WithSpanKind(trace.SpanKindInternal))
+	return ctx, func(result string) {
+		span.SetAttributes(attribute.String("stale_check.result", result))
+		if result != "success" {
+			span.SetStatus(codes.Error, result)
+		}
+		span.End()
+	}
+}
+
+func (t *ScannerTracer) Link(ctx context.Context) positions.Link {
+	spanContext := trace.SpanContextFromContext(ctx)
+	if !spanContext.IsValid() {
+		return positions.Link{}
+	}
+	return positions.Link{
+		TraceID:    spanContext.TraceID().String(),
+		SpanID:     spanContext.SpanID().String(),
+		TraceFlags: byte(spanContext.TraceFlags()),
+		IsRemote:   spanContext.IsRemote(),
 	}
 }

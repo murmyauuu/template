@@ -16,16 +16,24 @@ type fakeMetrics struct {
 	results   map[string]int
 	deltas    map[string]int64
 	durations map[string]time.Duration
+	notify    chan string
 }
 
 func newFakeMetrics() *fakeMetrics {
-	return &fakeMetrics{results: make(map[string]int), deltas: make(map[string]int64), durations: make(map[string]time.Duration)}
+	return &fakeMetrics{
+		results: make(map[string]int), deltas: make(map[string]int64),
+		durations: make(map[string]time.Duration), notify: make(chan string, 128),
+	}
 }
 
 func (f *fakeMetrics) StaleCheck(_ context.Context, result string) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.results[result]++
+	f.mu.Unlock()
+	select {
+	case f.notify <- result:
+	default:
+	}
 }
 
 func (f *fakeMetrics) QueueSizeAdd(_ context.Context, delta int64) {
