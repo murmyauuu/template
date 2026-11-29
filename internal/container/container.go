@@ -21,6 +21,8 @@ import (
 	tripcreate "github.com/murmyauuu/template/internal/http/trip/create"
 	tripfinish "github.com/murmyauuu/template/internal/http/trip/finish"
 	tripget "github.com/murmyauuu/template/internal/http/trip/get"
+	positioncreate "github.com/murmyauuu/template/internal/http/trip/position/create"
+	positionlist "github.com/murmyauuu/template/internal/http/trip/position/list"
 	"github.com/murmyauuu/template/internal/infra/postgres"
 	"github.com/murmyauuu/template/internal/infra/postgres/transaction"
 	"github.com/murmyauuu/template/internal/infra/telemetry"
@@ -28,6 +30,8 @@ import (
 	uccreate "github.com/murmyauuu/template/internal/usecase/trip/create"
 	ucfinish "github.com/murmyauuu/template/internal/usecase/trip/finish"
 	ucget "github.com/murmyauuu/template/internal/usecase/trip/get"
+	ucpositioncreate "github.com/murmyauuu/template/internal/usecase/trip/position/create"
+	ucpositionlist "github.com/murmyauuu/template/internal/usecase/trip/position/list"
 )
 
 type Container struct {
@@ -83,18 +87,24 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
 	getUC := ucget.New(repo)
 	finishUC := ucfinish.New(repo, tx, history, metrics, logger)
+	positionCreateUC := ucpositioncreate.New(repo, tx, metrics)
+	positionListUC := ucpositionlist.New(repo)
 
 	createHandler := &tripcreate.Handler{Usecase: createUC, Logger: logger}
 	getHandler := &tripget.Handler{Usecase: getUC, Logger: logger}
 	finishHandler := &tripfinish.Handler{Usecase: finishUC, Logger: logger}
+	positionCreateHandler := &positioncreate.Handler{Usecase: positionCreateUC, Logger: logger}
+	positionListHandler := &positionlist.Handler{Usecase: positionListUC, Logger: logger}
 
 	composite := &server{
-		create:       createHandler,
-		get:          getHandler,
-		finish:       finishHandler,
-		pool:         pool,
-		queryTimeout: cfg.Database.QueryTimeout,
-		logger:       logger,
+		create:         createHandler,
+		get:            getHandler,
+		finish:         finishHandler,
+		positionCreate: positionCreateHandler,
+		positionList:   positionListHandler,
+		pool:           pool,
+		queryTimeout:   cfg.Database.QueryTimeout,
+		logger:         logger,
 	}
 
 	router := newRouter(composite, logger, meter)
@@ -122,12 +132,14 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 }
 
 type server struct {
-	create       *tripcreate.Handler
-	get          *tripget.Handler
-	finish       *tripfinish.Handler
-	pool         *pgxpool.Pool
-	queryTimeout time.Duration
-	logger       *slog.Logger
+	create         *tripcreate.Handler
+	get            *tripget.Handler
+	finish         *tripfinish.Handler
+	positionCreate *positioncreate.Handler
+	positionList   *positionlist.Handler
+	pool           *pgxpool.Pool
+	queryTimeout   time.Duration
+	logger         *slog.Logger
 }
 
 func (s *server) CreateTrip(w http.ResponseWriter, r *http.Request, params api.CreateTripParams) {
@@ -142,14 +154,12 @@ func (s *server) FinishTrip(w http.ResponseWriter, r *http.Request, tripID api.T
 	s.finish.FinishTrip(w, r, tripID)
 }
 
-// Обработчики координат появятся в следующем коммите; пока расширенный контракт
-// возвращает 501 через сгенерированную заглушку.
 func (s *server) CreateTripPosition(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
-	api.Unimplemented{}.CreateTripPosition(w, r, tripID)
+	s.positionCreate.CreateTripPosition(w, r, tripID)
 }
 
 func (s *server) ListTripPositions(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
-	api.Unimplemented{}.ListTripPositions(w, r, tripID)
+	s.positionList.ListTripPositions(w, r, tripID)
 }
 
 func (s *server) Health(w http.ResponseWriter, r *http.Request) {

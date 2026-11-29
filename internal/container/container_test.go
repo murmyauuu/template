@@ -9,10 +9,47 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/murmyauuu/template/api"
 )
+
+type positionServer struct {
+	api.Unimplemented
+	created bool
+	listed  bool
+}
+
+func (s *positionServer) CreateTripPosition(w http.ResponseWriter, _ *http.Request, _ api.TripId) {
+	s.created = true
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *positionServer) ListTripPositions(w http.ResponseWriter, _ *http.Request, _ api.TripId) {
+	s.listed = true
+	w.WriteHeader(http.StatusOK)
+}
+
+func TestRouterWiresPositionHandlers(t *testing.T) {
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	meter := noop.NewMeterProvider().Meter("test")
+	server := &positionServer{}
+	router := newRouter(server, logger, meter)
+	tripID := uuid.New()
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/trips/"+tripID.String()+"/positions", nil))
+	if rec.Code != http.StatusCreated || !server.created {
+		t.Fatalf("create: status = %d, called = %v", rec.Code, server.created)
+	}
+
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/trips/"+tripID.String()+"/positions", nil))
+	if rec.Code != http.StatusOK || !server.listed {
+		t.Fatalf("list: status = %d, called = %v", rec.Code, server.listed)
+	}
+}
 
 func TestRouterMapsInvalidParameterToProblem(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
