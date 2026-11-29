@@ -2,39 +2,37 @@ package telemetry
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
 
-// TripMetrics — адаптер OTel-счётчиков к узким интерфейсам метрик usecase.
-// Знания об именах инструментов и SDK остаются в инфраструктуре, а бизнес-логика
-// зависит только от двух методов, которые легко подменить в тесте.
+type gaugeState struct {
+	active        atomic.Int64
+	queueSize     atomic.Int64
+	workersActive atomic.Int64
+}
+
+// TripMetrics — адаптер инструментов телеметрии к узким интерфейсам сценариев.
+// Имена инструментов и SDK остаются в инфраструктуре.
 type TripMetrics struct {
-	created       metric.Int64Counter
-	completed     metric.Int64Counter
-	active        metric.Int64UpDownCounter
-	positions     metric.Int64Counter
-	staleChecks   metric.Int64Counter
-	queueSize     metric.Int64UpDownCounter
-	pushRequests  metric.Int64Counter
-	pushDuration  metric.Float64Histogram
-	workersActive metric.Int64UpDownCounter
+	created      metric.Int64Counter
+	completed    metric.Int64Counter
+	positions    metric.Int64Counter
+	staleChecks  metric.Int64Counter
+	pushRequests metric.Int64Counter
+	pushDuration metric.Float64Histogram
+	state        *gaugeState
 }
 
 func NewTripMetrics(meter metric.Meter) *TripMetrics {
 	created, _ := meter.Int64Counter("tripgo.trips.created")
 	completed, _ := meter.Int64Counter("tripgo.trips.completed")
-	active, _ := meter.Int64UpDownCounter("tripgo.trips.active",
-		metric.WithDescription("Number of trips currently in the active status."),
-	)
 	positions, _ := meter.Int64Counter("tripgo.positions.saved")
 	staleChecks, _ := meter.Int64Counter("tripgo.stale_checks",
 		metric.WithDescription("What the scanner did with a stale trip on this tick."),
-	)
-	queueSize, _ := meter.Int64UpDownCounter("tripgo.position_requests.queue.size",
-		metric.WithDescription("Number of tasks waiting in the position queue."),
 	)
 	pushRequests, _ := meter.Int64Counter("tripgo.position_requests",
 		metric.WithDescription("Result of a position request sent to push service."),
@@ -43,13 +41,31 @@ func NewTripMetrics(meter metric.Meter) *TripMetrics {
 		metric.WithUnit("s"),
 		metric.WithDescription("Duration of a position request."),
 	)
-	workersActive, _ := meter.Int64UpDownCounter("tripgo.position_requests.workers.active",
-		metric.WithDescription("Number of workers currently processing tasks."),
+
+	state := &gaugeState{}
+	_, _ = meter.Int64ObservableGauge("tripgo.trips.active",
+		metric.WithInt64Callback(func(_ context.Context, observer metric.Int64Observer) error {
+			observer.Observe(state.active.Load())
+			return nil
+		}),
 	)
+	_, _ = meter.Int64ObservableGauge("tripgo.position_requests.queue.size",
+		metric.WithInt64Callback(func(_ context.Context, observer metric.Int64Observer) error {
+			observer.Observe(state.queueSize.Load())
+			return nil
+		}),
+	)
+	_, _ = meter.Int64ObservableGauge("tripgo.position_requests.workers.active",
+		metric.WithInt64Callback(func(_ context.Context, observer metric.Int64Observer) error {
+			observer.Observe(state.workersActive.Load())
+			return nil
+		}),
+	)
+
 	return &TripMetrics{
-		created: created, completed: completed, active: active,
-		positions: positions, staleChecks: staleChecks, queueSize: queueSize,
-		pushRequests: pushRequests, pushDuration: pushDuration, workersActive: workersActive,
+		created: created, completed: completed, positions: positions,
+		staleChecks: staleChecks, pushRequests: pushRequests,
+		pushDuration: pushDuration, state: state,
 	}
 }
 
@@ -61,12 +77,12 @@ func (m *TripMetrics) TripCompleted(ctx context.Context) {
 	m.completed.Add(ctx, 1)
 }
 
-func (m *TripMetrics) TripActivated(ctx context.Context) {
-	m.active.Add(ctx, 1)
+func (m *TripMetrics) TripActivated(context.Context) {
+	m.state.active.Add(1)
 }
 
-func (m *TripMetrics) TripDeactivated(ctx context.Context) {
-	m.active.Add(ctx, -1)
+func (m *TripMetrics) TripDeactivated(context.Context) {
+	m.state.active.Add(-1)
 }
 
 func (m *TripMetrics) PositionSaved(ctx context.Context) {
@@ -77,8 +93,8 @@ func (m *TripMetrics) StaleCheck(ctx context.Context, result string) {
 	m.staleChecks.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 }
 
-func (m *TripMetrics) QueueSizeAdd(ctx context.Context, delta int64) {
-	m.queueSize.Add(ctx, delta)
+func (m *TripMetrics) QueueSizeAdd(_ context.Context, delta int64) {
+	m.state.queueSize.Add(delta)
 }
 
 func (m *TripMetrics) PushRequest(ctx context.Context, result string) {
@@ -89,6 +105,6 @@ func (m *TripMetrics) PushDuration(ctx context.Context, duration time.Duration, 
 	m.pushDuration.Record(ctx, duration.Seconds(), metric.WithAttributes(attribute.String("result", result)))
 }
 
-func (m *TripMetrics) WorkersActiveAdd(ctx context.Context, delta int64) {
-	m.workersActive.Add(ctx, delta)
+func (m *TripMetrics) WorkersActiveAdd(_ context.Context, delta int64) {
+	m.state.workersActive.Add(delta)
 }

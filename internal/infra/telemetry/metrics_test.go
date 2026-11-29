@@ -21,11 +21,11 @@ func activeValue(t *testing.T, reader sdkmetric.Reader) int64 {
 			if m.Name != "tripgo.trips.active" {
 				continue
 			}
-			sum, ok := m.Data.(metricdata.Sum[int64])
-			if !ok || len(sum.DataPoints) == 0 {
+			gauge, ok := m.Data.(metricdata.Gauge[int64])
+			if !ok || len(gauge.DataPoints) == 0 {
 				t.Fatalf("unexpected metric data: %T", m.Data)
 			}
-			return sum.DataPoints[0].Value
+			return gauge.DataPoints[0].Value
 		}
 	}
 	t.Fatal("metric tripgo.trips.active not registered")
@@ -125,11 +125,11 @@ func queueSizeValue(t *testing.T, reader sdkmetric.Reader) int64 {
 			if m.Name != "tripgo.position_requests.queue.size" {
 				continue
 			}
-			sum, ok := m.Data.(metricdata.Sum[int64])
-			if !ok || len(sum.DataPoints) == 0 {
+			gauge, ok := m.Data.(metricdata.Gauge[int64])
+			if !ok || len(gauge.DataPoints) == 0 {
 				t.Fatalf("unexpected metric data: %T", m.Data)
 			}
-			return sum.DataPoints[0].Value
+			return gauge.DataPoints[0].Value
 		}
 	}
 	t.Fatal("metric tripgo.position_requests.queue.size not registered")
