@@ -30,10 +30,10 @@ func TestEndpointHelpers(t *testing.T) {
 	if got := httpEndpoint("http://collector:4318/", "/v1/metrics"); got != "http://collector:4318/v1/metrics" {
 		t.Fatalf("http endpoint = %s", got)
 	}
-	if got := grpcEndpoint("http://collector:4317"); got != "collector:4317" {
+	if got := grpcEndpoint("http://collector:4317"); got != "http://collector:4317" {
 		t.Fatalf("grpc endpoint = %s", got)
 	}
-	if got := grpcEndpoint("collector:4317"); got != "collector:4317" {
+	if got := grpcEndpoint("collector:4317"); got != "http://collector:4317" {
 		t.Fatalf("grpc endpoint = %s", got)
 	}
 }

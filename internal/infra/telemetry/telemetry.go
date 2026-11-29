@@ -127,10 +127,11 @@ func grpcEndpoint(endpoint string) string {
 	if endpoint == "" {
 		return ""
 	}
-	if parsed, err := url.Parse(endpoint); err == nil && parsed.Host != "" {
-		return parsed.Host
+	// OTLP-опция ожидает полный URL, а не пару host:port.
+	if strings.Contains(endpoint, "://") {
+		return endpoint
 	}
-	return endpoint
+	return "http://" + endpoint
 }
 
 func httpEndpoint(endpoint, path string) string {

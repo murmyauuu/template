@@ -112,7 +112,10 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		var err error
 		err = errors.Join(err, srv.Shutdown(ctx))
 		pool.Close()
-		err = errors.Join(err, shutdown(ctx))
+		// Коллектор может быть недоступен: это не должно срывать остановку сервиса.
+		if telemetryErr := shutdown(ctx); telemetryErr != nil {
+			logger.WarnContext(ctx, "telemetry shutdown failed", "error", telemetryErr)
+		}
 		return err
 	}}
 	return c, nil
