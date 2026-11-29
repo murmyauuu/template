@@ -17,6 +17,7 @@ import (
 	"github.com/murmyauuu/template/api"
 	"github.com/murmyauuu/template/internal/config"
 	httpx "github.com/murmyauuu/template/internal/http"
+	"github.com/murmyauuu/template/internal/http/domainerror"
 	"github.com/murmyauuu/template/internal/http/middleware"
 	tripcreate "github.com/murmyauuu/template/internal/http/trip/create"
 	tripfinish "github.com/murmyauuu/template/internal/http/trip/finish"
@@ -34,6 +35,23 @@ type Container struct {
 	Server   *http.Server
 	Logger   *slog.Logger
 	Shutdown func(context.Context) error
+}
+
+func newRouter(s api.ServerInterface, logger *slog.Logger, meter metric.Meter) *chi.Mux {
+	router := chi.NewRouter()
+	// Tracing (otelhttp) → Logging → Metrics → Recover → handler. Recover стоит
+	// ближе всего к хендлеру: при panic он превращает её в обычный 500, поэтому
+	// метрики, лог и статус спана успевают увидеть итоговый код ответа.
+	router.Use(middleware.Tracing)
+	router.Use(middleware.Logging(logger))
+	router.Use(middleware.Metrics(meter))
+	router.Use(middleware.Recover(logger))
+
+	api.HandlerWithOptions(s, api.ChiServerOptions{
+		BaseRouter:       router,
+		ErrorHandlerFunc: domainerror.ErrorHandler,
+	})
+	return router
 }
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
@@ -80,16 +98,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		logger:       logger,
 	}
 
-	router := chi.NewRouter()
-	// Tracing (otelhttp) → Logging → Metrics → Recover → handler. Recover стоит
-	// ближе всего к хендлеру: при panic он превращает её в обычный 500, поэтому
-	// метрики, лог и статус спана успевают увидеть итоговый код ответа.
-	router.Use(middleware.Tracing)
-	router.Use(middleware.Logging(logger))
-	router.Use(middleware.Metrics(meter))
-	router.Use(middleware.Recover(logger))
-
-	api.HandlerFromMux(composite, router)
+	router := newRouter(composite, logger, meter)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTP.Addr,
