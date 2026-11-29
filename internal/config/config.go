@@ -14,9 +14,18 @@ import (
 type Config struct {
 	HTTP            HTTP
 	Database        Database
+	Telemetry       Telemetry
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration
 	IdempotencyTTL  time.Duration
+}
+
+type Telemetry struct {
+	ServiceName string
+	Endpoint    string
+	Protocol    string
+	Sampler     string
+	SamplerArg  string
 }
 
 type HTTP struct {
@@ -107,7 +116,37 @@ func Load() (Config, error) {
 	if cfg.Database.MinConns > cfg.Database.MaxConns {
 		return Config{}, fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
 	}
+
+	cfg.Telemetry.ServiceName = optional("OTEL_SERVICE_NAME", "trip-service")
+	cfg.Telemetry.Endpoint = optional("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+	cfg.Telemetry.Protocol = optional("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+	switch cfg.Telemetry.Protocol {
+	case "http/protobuf", "grpc":
+	default:
+		return Config{}, fmt.Errorf("OTEL_EXPORTER_OTLP_PROTOCOL must be http/protobuf or grpc")
+	}
+	cfg.Telemetry.Sampler = optional("OTEL_TRACES_SAMPLER", "parentbased_always_on")
+	switch cfg.Telemetry.Sampler {
+	case "always_on", "always_off", "traceidratio", "parentbased_always_on", "parentbased_always_off", "parentbased_traceidratio":
+	default:
+		return Config{}, fmt.Errorf("OTEL_TRACES_SAMPLER has an unsupported value")
+	}
+	cfg.Telemetry.SamplerArg = optional("OTEL_TRACES_SAMPLER_ARG", "")
+	if cfg.Telemetry.SamplerArg != "" {
+		ratio, err := strconv.ParseFloat(cfg.Telemetry.SamplerArg, 64)
+		if err != nil || ratio < 0 || ratio > 1 {
+			return Config{}, fmt.Errorf("OTEL_TRACES_SAMPLER_ARG must be a number between 0 and 1")
+		}
+	}
 	return cfg, nil
+}
+
+func optional(name, fallback string) string {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	return value
 }
 
 func required(name string) (string, error) {

@@ -12,11 +12,13 @@ import (
 
 	"github.com/murmyauuu/template/internal/config"
 	"github.com/murmyauuu/template/internal/container"
+	"github.com/murmyauuu/template/internal/infra/telemetry"
 )
 
 func main() {
+	logger := telemetry.NewLogger(os.Stdout, slog.LevelInfo, "trip-service")
 	if err := run(); err != nil {
-		slog.Error("service stopped with an error", "error", err)
+		logger.Error("service stopped with an error", "error", err)
 		os.Exit(1)
 	}
 }

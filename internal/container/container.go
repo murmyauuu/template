@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -56,11 +55,11 @@ func newRouter(s api.ServerInterface, logger *slog.Logger, meter metric.Meter) *
 
 func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	logger, shutdown, err := telemetry.Setup(ctx, telemetry.Config{
-		ServiceName: "trip-service",
-		Version:     "dev",
-		Endpoint:    os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
-		Protocol:    os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL"),
-		Sampler:     os.Getenv("OTEL_TRACES_SAMPLER"),
+		ServiceName: cfg.Telemetry.ServiceName,
+		Endpoint:    cfg.Telemetry.Endpoint,
+		Protocol:    cfg.Telemetry.Protocol,
+		Sampler:     cfg.Telemetry.Sampler,
+		SamplerArg:  cfg.Telemetry.SamplerArg,
 		LogLevel:    cfg.LogLevel,
 	})
 	if err != nil {

@@ -115,6 +115,12 @@ Makefile загружает `.env.example`, затем `.env`: локальны�
 | `DATABASE_CONNECT_TIMEOUT` | Таймаут подключения к БД |
 | `DATABASE_QUERY_TIMEOUT` | Таймаут запроса к БД |
 | `IDEMPOTENCY_TTL` | Срок действия ключа создания, в примере `24h` |
+| `OTEL_SERVICE_NAME` | Имя сервиса в ресурсе телеметрии |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Адрес коллектора OTLP |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | Протокол экспорта: `http/protobuf` или `grpc` |
+| `OTEL_RESOURCE_ATTRIBUTES` | Дополнительные атрибуты ресурса OpenTelemetry |
+| `OTEL_TRACES_SAMPLER` | Стратегия сэмплирования трейсов |
+| `OTEL_TRACES_SAMPLER_ARG` | Аргумент стратегии: доля трейсов от нуля до единицы |
 
 Продолжительности записываются с единицей измерения, например `5s` или `30m`.
 При ошибке конфигурации возвращается имя переменной; пароль из URL в ошибку
