@@ -6,18 +6,20 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
 
 type fakeMetrics struct {
-	mu      sync.Mutex
-	results map[string]int
-	delta   int64
+	mu        sync.Mutex
+	results   map[string]int
+	deltas    map[string]int64
+	durations map[string]time.Duration
 }
 
 func newFakeMetrics() *fakeMetrics {
-	return &fakeMetrics{results: make(map[string]int)}
+	return &fakeMetrics{results: make(map[string]int), deltas: make(map[string]int64), durations: make(map[string]time.Duration)}
 }
 
 func (f *fakeMetrics) StaleCheck(_ context.Context, result string) {
@@ -27,9 +29,29 @@ func (f *fakeMetrics) StaleCheck(_ context.Context, result string) {
 }
 
 func (f *fakeMetrics) QueueSizeAdd(_ context.Context, delta int64) {
+	f.addDelta("queue", delta)
+}
+
+func (f *fakeMetrics) WorkersActiveAdd(_ context.Context, delta int64) {
+	f.addDelta("workers", delta)
+}
+
+func (f *fakeMetrics) PushRequest(_ context.Context, result string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.delta += delta
+	f.results[result]++
+}
+
+func (f *fakeMetrics) PushDuration(_ context.Context, duration time.Duration, result string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.durations[result] = duration
+}
+
+func (f *fakeMetrics) addDelta(name string, delta int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deltas[name] += delta
 }
 
 func (f *fakeMetrics) count(result string) int {
@@ -62,8 +84,8 @@ func TestQueueDeduplicatesUntilRemoved(t *testing.T) {
 	if metrics.count(ResultQueued) != 2 || metrics.count(ResultDuplicate) != 2 {
 		t.Fatalf("metrics = %+v", metrics.results)
 	}
-	if metrics.delta != 1 {
-		t.Fatalf("queue size delta = %d, want 1", metrics.delta)
+	if metrics.deltas["queue"] != 1 {
+		t.Fatalf("queue size delta = %d, want 1", metrics.deltas["queue"])
 	}
 }
 

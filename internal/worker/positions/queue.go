@@ -31,10 +31,13 @@ type Job struct {
 	Link         Link
 }
 
-// Metrics отделяет метрики очереди от SDK телеметрии.
+// Metrics отделяет метрики пула от SDK телеметрии.
 type Metrics interface {
 	StaleCheck(ctx context.Context, result string)
 	QueueSizeAdd(ctx context.Context, delta int64)
+	PushRequest(ctx context.Context, result string)
+	PushDuration(ctx context.Context, duration time.Duration, result string)
+	WorkersActiveAdd(ctx context.Context, delta int64)
 }
 
 // Queue — ограниченная очередь с дедупликацией. Канал хранит задачи, а map под

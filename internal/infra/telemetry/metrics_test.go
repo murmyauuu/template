@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -133,6 +134,37 @@ func queueSizeValue(t *testing.T, reader sdkmetric.Reader) int64 {
 	}
 	t.Fatal("metric tripgo.position_requests.queue.size not registered")
 	return 0
+}
+
+func TestPushMetricsRegistered(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("test")
+	metrics := NewTripMetrics(meter)
+	ctx := context.Background()
+
+	metrics.PushRequest(ctx, "success")
+	metrics.PushDuration(ctx, 10*time.Millisecond, "success")
+	metrics.WorkersActiveAdd(ctx, 1)
+	metrics.WorkersActiveAdd(ctx, -1)
+
+	if got := counterValue(t, reader, "tripgo.position_requests"); got != 1 {
+		t.Fatalf("push requests = %d, want 1", got)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(ctx, &rm); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	names := make(map[string]bool)
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			names[m.Name] = true
+		}
+	}
+	for _, name := range []string{"tripgo.position_requests.duration", "tripgo.position_requests.workers.active"} {
+		if !names[name] {
+			t.Fatalf("metric %s not registered", name)
+		}
+	}
 }
 
 func TestPositionSavedCounter(t *testing.T) {
