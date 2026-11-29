@@ -7,6 +7,7 @@ import (
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	domaintrip "github.com/murmyauuu/template/internal/domain/trip"
@@ -67,4 +68,52 @@ func (r *Repository) SavePosition(ctx context.Context, value domaintrip.Position
 		return domaintrip.Position{}, fmt.Errorf("update last position: %w", err)
 	}
 	return saved, nil
+}
+
+// ListPositions возвращает весь маршрут поездки в порядке записи точек.
+// Отсутствующая поездка отличается от поездки без координат.
+func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]domaintrip.Position, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	exec := transaction.ExecutorFromContext(ctx, r.pool)
+
+	var exists bool
+	if err := exec.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM trips WHERE id = $1)", tripID).Scan(&exists); err != nil {
+		return nil, fmt.Errorf("check trip for positions: %w", err)
+	}
+	if !exists {
+		return nil, domaintrip.ErrTripNotFound
+	}
+
+	query, args, err := sq.Select("id", "trip_id", "latitude", "longitude", "recorded_at").
+		From("trip_positions").
+		Where(sq.Eq{"trip_id": tripID}).
+		OrderBy("recorded_at ASC", "id ASC").
+		PlaceholderFormat(sq.Dollar).ToSql()
+	if err != nil {
+		return nil, fmt.Errorf("build list positions query: %w", err)
+	}
+	rows, err := exec.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list positions: %w", err)
+	}
+	defer rows.Close()
+
+	result := make([]domaintrip.Position, 0)
+	for rows.Next() {
+		var item domaintrip.Position
+		if err := rows.Scan(
+			&item.Id, &item.TripId,
+			&item.Coordinates.Latitude, &item.Coordinates.Longitude,
+			&item.RecordedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan position: %w", err)
+		}
+		item.RecordedAt = item.RecordedAt.UTC()
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate positions: %w", err)
+	}
+	return result, nil
 }

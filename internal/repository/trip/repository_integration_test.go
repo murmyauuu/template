@@ -392,3 +392,34 @@ func TestRepositoryStaleTripsUsesIndex(t *testing.T) {
 		t.Fatalf("unexpected plan:\n%s", plan.String())
 	}
 }
+
+func TestRepositoryListPositions(t *testing.T) {
+	pool := openTestPool(t)
+	repo := NewRepository(pool, 5*time.Second)
+	trip := newActiveTrip(t, pool, repo)
+	ctx := context.Background()
+
+	empty, err := repo.ListPositions(ctx, trip.Id)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty route = %+v, err = %v", empty, err)
+	}
+
+	now := time.Now().UTC()
+	savePosition(t, pool, repo, trip.Id, now.Add(-time.Minute).Truncate(time.Microsecond))
+	savePosition(t, pool, repo, trip.Id, now.Add(-2*time.Minute).Truncate(time.Microsecond))
+
+	got, err := repo.ListPositions(ctx, trip.Id)
+	if err != nil {
+		t.Fatalf("list positions: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("positions = %d, want 2", len(got))
+	}
+	if !got[0].RecordedAt.Before(got[1].RecordedAt) {
+		t.Fatalf("order = %v then %v", got[0].RecordedAt, got[1].RecordedAt)
+	}
+
+	if _, err := repo.ListPositions(ctx, uuid.New()); err != domaintrip.ErrTripNotFound {
+		t.Fatalf("expected ErrTripNotFound, got %v", err)
+	}
+}
