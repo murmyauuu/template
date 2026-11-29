@@ -142,6 +142,16 @@ func (s *server) FinishTrip(w http.ResponseWriter, r *http.Request, tripID api.T
 	s.finish.FinishTrip(w, r, tripID)
 }
 
+// Обработчики координат появятся в следующем коммите; пока расширенный контракт
+// возвращает 501 через сгенерированную заглушку.
+func (s *server) CreateTripPosition(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
+	api.Unimplemented{}.CreateTripPosition(w, r, tripID)
+}
+
+func (s *server) ListTripPositions(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
+	api.Unimplemented{}.ListTripPositions(w, r, tripID)
+}
+
 func (s *server) Health(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, "application/json", api.HealthResponse{Status: api.Ok})
 }
