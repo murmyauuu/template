@@ -17,6 +17,14 @@ import (
 	uc "github.com/murmyauuu/template/internal/usecase/trip/position/create"
 )
 
+type fakeQueue struct {
+	removed []uuid.UUID
+}
+
+func (f *fakeQueue) Remove(tripID uuid.UUID) {
+	f.removed = append(f.removed, tripID)
+}
+
 type fakeUsecase struct {
 	out uc.Output
 	err error
@@ -36,7 +44,7 @@ func TestHandlerCreatePositionSuccess(t *testing.T) {
 		Coordinates: domaintrip.Coordinates{Latitude: 59.93, Longitude: 30.33},
 		RecordedAt:  recordedAt,
 	}}}
-	h := &Handler{Usecase: fake}
+	h := &Handler{Usecase: fake, Queue: &fakeQueue{}}
 	body := `{"coordinates":{"latitude":59.93,"longitude":30.33},"recorded_at":"` + recordedAt.Format(time.RFC3339Nano) + `"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/trips/"+tripID.String()+"/positions", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -56,6 +64,10 @@ func TestHandlerCreatePositionSuccess(t *testing.T) {
 	}
 	if fake.in.TripId != tripID || fake.in.Coordinates.Latitude != 59.93 {
 		t.Fatalf("input = %+v", fake.in)
+	}
+	queue, ok := h.Queue.(*fakeQueue)
+	if !ok || len(queue.removed) != 1 || queue.removed[0] != tripID {
+		t.Fatalf("cancelled trips = %+v", queue)
 	}
 }
 
@@ -86,7 +98,8 @@ func TestHandlerCreatePositionDomainErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := &Handler{Usecase: &fakeUsecase{err: tc.err}}
+			queue := &fakeQueue{}
+			h := &Handler{Usecase: &fakeUsecase{err: tc.err}, Queue: queue}
 			body := `{"coordinates":{"latitude":59.93,"longitude":30.33},"recorded_at":"2026-11-29T12:00:00Z"}`
 			req := httptest.NewRequest(http.MethodPost, "/positions", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
@@ -96,6 +109,9 @@ func TestHandlerCreatePositionDomainErrors(t *testing.T) {
 
 			if rec.Code != tc.status || !bytes.Contains(rec.Body.Bytes(), []byte(tc.code)) {
 				t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			if len(queue.removed) != 0 {
+				t.Fatalf("cancelled on failed request: %+v", queue.removed)
 			}
 		})
 	}

@@ -142,7 +142,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	createHandler := &tripcreate.Handler{Usecase: createUC, Logger: logger}
 	getHandler := &tripget.Handler{Usecase: getUC, Logger: logger}
 	finishHandler := &tripfinish.Handler{Usecase: finishUC, Logger: logger}
-	positionCreateHandler := &positioncreate.Handler{Usecase: positionCreateUC, Logger: logger}
+	positionCreateHandler := &positioncreate.Handler{Usecase: positionCreateUC, Queue: queue, Logger: logger}
 	positionListHandler := &positionlist.Handler{Usecase: positionListUC, Logger: logger}
 
 	composite := &server{

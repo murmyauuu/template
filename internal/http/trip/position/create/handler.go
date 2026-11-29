@@ -10,6 +10,8 @@ import (
 	"mime"
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/murmyauuu/template/api"
 	domaintrip "github.com/murmyauuu/template/internal/domain/trip"
 	httpx "github.com/murmyauuu/template/internal/http"
@@ -23,8 +25,13 @@ type usecase interface {
 	Execute(ctx context.Context, in uc.Input) (uc.Output, error)
 }
 
+type positionCanceller interface {
+	Remove(tripID uuid.UUID)
+}
+
 type Handler struct {
 	Usecase usecase
+	Queue   positionCanceller
 	Logger  *slog.Logger
 }
 
@@ -44,6 +51,9 @@ func (h *Handler) CreateTripPosition(w http.ResponseWriter, r *http.Request, tri
 			}
 		}
 		return
+	}
+	if h.Queue != nil {
+		h.Queue.Remove(tripID)
 	}
 	httpx.WriteJSON(w, http.StatusCreated, "application/json", toAPI(out.Position))
 }
