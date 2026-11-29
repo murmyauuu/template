@@ -3,6 +3,7 @@ package telemetry
 import (
 	"context"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
 
@@ -10,10 +11,12 @@ import (
 // Знания об именах инструментов и SDK остаются в инфраструктуре, а бизнес-логика
 // зависит только от двух методов, которые легко подменить в тесте.
 type TripMetrics struct {
-	created   metric.Int64Counter
-	completed metric.Int64Counter
-	active    metric.Int64UpDownCounter
-	positions metric.Int64Counter
+	created     metric.Int64Counter
+	completed   metric.Int64Counter
+	active      metric.Int64UpDownCounter
+	positions   metric.Int64Counter
+	staleChecks metric.Int64Counter
+	queueSize   metric.Int64UpDownCounter
 }
 
 func NewTripMetrics(meter metric.Meter) *TripMetrics {
@@ -23,7 +26,16 @@ func NewTripMetrics(meter metric.Meter) *TripMetrics {
 		metric.WithDescription("Number of trips currently in the active status."),
 	)
 	positions, _ := meter.Int64Counter("tripgo.positions.saved")
-	return &TripMetrics{created: created, completed: completed, active: active, positions: positions}
+	staleChecks, _ := meter.Int64Counter("tripgo.stale_checks",
+		metric.WithDescription("What the scanner did with a stale trip on this tick."),
+	)
+	queueSize, _ := meter.Int64UpDownCounter("tripgo.position_requests.queue.size",
+		metric.WithDescription("Number of tasks waiting in the position queue."),
+	)
+	return &TripMetrics{
+		created: created, completed: completed, active: active,
+		positions: positions, staleChecks: staleChecks, queueSize: queueSize,
+	}
 }
 
 func (m *TripMetrics) TripCreated(ctx context.Context) {
@@ -44,4 +56,12 @@ func (m *TripMetrics) TripDeactivated(ctx context.Context) {
 
 func (m *TripMetrics) PositionSaved(ctx context.Context) {
 	m.positions.Add(ctx, 1)
+}
+
+func (m *TripMetrics) StaleCheck(ctx context.Context, result string) {
+	m.staleChecks.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+}
+
+func (m *TripMetrics) QueueSizeAdd(ctx context.Context, delta int64) {
+	m.queueSize.Add(ctx, delta)
 }
