@@ -15,12 +15,15 @@ import (
 
 	"github.com/murmyauuu/template/api"
 	"github.com/murmyauuu/template/internal/config"
+	pushgateway "github.com/murmyauuu/template/internal/gateway/push"
 	httpx "github.com/murmyauuu/template/internal/http"
 	"github.com/murmyauuu/template/internal/http/domainerror"
 	"github.com/murmyauuu/template/internal/http/middleware"
 	tripcreate "github.com/murmyauuu/template/internal/http/trip/create"
 	tripfinish "github.com/murmyauuu/template/internal/http/trip/finish"
 	tripget "github.com/murmyauuu/template/internal/http/trip/get"
+	positioncreate "github.com/murmyauuu/template/internal/http/trip/position/create"
+	positionlist "github.com/murmyauuu/template/internal/http/trip/position/list"
 	"github.com/murmyauuu/template/internal/infra/postgres"
 	"github.com/murmyauuu/template/internal/infra/postgres/transaction"
 	"github.com/murmyauuu/template/internal/infra/telemetry"
@@ -28,12 +31,35 @@ import (
 	uccreate "github.com/murmyauuu/template/internal/usecase/trip/create"
 	ucfinish "github.com/murmyauuu/template/internal/usecase/trip/finish"
 	ucget "github.com/murmyauuu/template/internal/usecase/trip/get"
+	ucpositioncreate "github.com/murmyauuu/template/internal/usecase/trip/position/create"
+	ucpositionlist "github.com/murmyauuu/template/internal/usecase/trip/position/list"
+	"github.com/murmyauuu/template/internal/worker/positions"
 )
 
 type Container struct {
 	Server   *http.Server
 	Logger   *slog.Logger
 	Shutdown func(context.Context) error
+}
+
+type backgroundJobs struct {
+	stopScan      func(context.Context) error
+	stopWorkers   func(context.Context) error
+	closeQueue    func()
+	cancelWorkers context.CancelFunc
+	closeGateway  func()
+}
+
+func (b *backgroundJobs) stop(ctx context.Context) error {
+	var err error
+	// Сканер останавливается первым: после него в очередь больше не поступает
+	// задач. Затем закрываем очередь и даем воркерам доработать уже взятое.
+	err = errors.Join(err, b.stopScan(ctx))
+	b.closeQueue()
+	err = errors.Join(err, b.stopWorkers(ctx))
+	b.cancelWorkers()
+	b.closeGateway()
+	return err
 }
 
 func newRouter(s api.ServerInterface, logger *slog.Logger, meter metric.Meter) *chi.Mux {
@@ -80,21 +106,54 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	meter := otelMeter()
 	metrics := telemetry.NewTripMetrics(meter)
 
+	gateway := pushgateway.New(cfg.Positions.PushURL, cfg.Positions.PushTimeout)
+	queue := positions.NewQueue(cfg.Positions.QueueSize, metrics, logger)
+	scanner := positions.NewScanner(
+		repo, queue, cfg.Positions.StaleAfter,
+		positions.NewTicker(cfg.Positions.CheckInterval),
+		telemetry.NewScannerTracer(), logger,
+	)
+	workers := positions.NewPool(
+		queue, gateway, metrics, telemetry.NewWorkerTracer(),
+		logger, cfg.Positions.Workers, cfg.Positions.PushTimeout,
+	)
+
+	workerCtx, cancelWorkers := context.WithCancel(context.WithoutCancel(ctx))
+	workers.Start(workerCtx)
+	scanCtx, cancelScan := context.WithCancel(ctx)
+	scanner.Start(scanCtx)
+	background := &backgroundJobs{
+		stopScan: func(shutdownCtx context.Context) error {
+			cancelScan()
+			return scanner.Stop(shutdownCtx)
+		},
+		stopWorkers:   workers.Stop,
+		closeQueue:    queue.Close,
+		cancelWorkers: cancelWorkers,
+		closeGateway:  gateway.Close,
+	}
+
 	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
 	getUC := ucget.New(repo)
 	finishUC := ucfinish.New(repo, tx, history, metrics, logger)
+	positionCreateUC := ucpositioncreate.New(repo, tx, metrics)
+	positionListUC := ucpositionlist.New(repo)
 
 	createHandler := &tripcreate.Handler{Usecase: createUC, Logger: logger}
 	getHandler := &tripget.Handler{Usecase: getUC, Logger: logger}
 	finishHandler := &tripfinish.Handler{Usecase: finishUC, Logger: logger}
+	positionCreateHandler := &positioncreate.Handler{Usecase: positionCreateUC, Queue: queue, Logger: logger}
+	positionListHandler := &positionlist.Handler{Usecase: positionListUC, Logger: logger}
 
 	composite := &server{
-		create:       createHandler,
-		get:          getHandler,
-		finish:       finishHandler,
-		pool:         pool,
-		queryTimeout: cfg.Database.QueryTimeout,
-		logger:       logger,
+		create:         createHandler,
+		get:            getHandler,
+		finish:         finishHandler,
+		positionCreate: positionCreateHandler,
+		positionList:   positionListHandler,
+		pool:           pool,
+		queryTimeout:   cfg.Database.QueryTimeout,
+		logger:         logger,
 	}
 
 	router := newRouter(composite, logger, meter)
@@ -111,6 +170,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	c := &Container{Server: srv, Logger: logger, Shutdown: func(ctx context.Context) error {
 		var err error
 		err = errors.Join(err, srv.Shutdown(ctx))
+		err = errors.Join(err, background.stop(ctx))
 		pool.Close()
 		// Коллектор может быть недоступен: это не должно срывать остановку сервиса.
 		if telemetryErr := shutdown(ctx); telemetryErr != nil {
@@ -122,12 +182,14 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 }
 
 type server struct {
-	create       *tripcreate.Handler
-	get          *tripget.Handler
-	finish       *tripfinish.Handler
-	pool         *pgxpool.Pool
-	queryTimeout time.Duration
-	logger       *slog.Logger
+	create         *tripcreate.Handler
+	get            *tripget.Handler
+	finish         *tripfinish.Handler
+	positionCreate *positioncreate.Handler
+	positionList   *positionlist.Handler
+	pool           *pgxpool.Pool
+	queryTimeout   time.Duration
+	logger         *slog.Logger
 }
 
 func (s *server) CreateTrip(w http.ResponseWriter, r *http.Request, params api.CreateTripParams) {
@@ -140,6 +202,14 @@ func (s *server) GetTrip(w http.ResponseWriter, r *http.Request, tripID api.Trip
 
 func (s *server) FinishTrip(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
 	s.finish.FinishTrip(w, r, tripID)
+}
+
+func (s *server) CreateTripPosition(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
+	s.positionCreate.CreateTripPosition(w, r, tripID)
+}
+
+func (s *server) ListTripPositions(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
+	s.positionList.ListTripPositions(w, r, tripID)
 }
 
 func (s *server) Health(w http.ResponseWriter, r *http.Request) {

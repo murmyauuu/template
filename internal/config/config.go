@@ -15,9 +15,19 @@ type Config struct {
 	HTTP            HTTP
 	Database        Database
 	Telemetry       Telemetry
+	Positions       Positions
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration
 	IdempotencyTTL  time.Duration
+}
+
+type Positions struct {
+	CheckInterval time.Duration
+	StaleAfter    time.Duration
+	Workers       int
+	QueueSize     int
+	PushURL       string
+	PushTimeout   time.Duration
 }
 
 type Telemetry struct {
@@ -117,25 +127,72 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
 	}
 
-	cfg.Telemetry.ServiceName = optional("OTEL_SERVICE_NAME", "trip-service")
-	cfg.Telemetry.Endpoint = optional("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
-	cfg.Telemetry.Protocol = optional("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
-	switch cfg.Telemetry.Protocol {
+	cfg.Positions, err = loadPositions()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Telemetry, err = loadTelemetry()
+	if err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+func loadPositions() (Positions, error) {
+	var cfg Positions
+	var err error
+	cfg.CheckInterval, err = optionalDuration("POSITION_CHECK_INTERVAL", "30s")
+	if err != nil {
+		return Positions{}, err
+	}
+	cfg.StaleAfter, err = optionalDuration("POSITION_STALE_AFTER", "60s")
+	if err != nil {
+		return Positions{}, err
+	}
+	cfg.Workers, err = optionalInt("POSITION_WORKERS", 4, 1)
+	if err != nil {
+		return Positions{}, err
+	}
+	cfg.QueueSize, err = optionalInt("POSITION_QUEUE_SIZE", 100, 1)
+	if err != nil {
+		return Positions{}, err
+	}
+	cfg.PushTimeout, err = optionalDuration("PUSH_REQUEST_TIMEOUT", "1s")
+	if err != nil {
+		return Positions{}, err
+	}
+	cfg.PushURL, err = required("PUSH_HTTP_URL")
+	if err != nil {
+		return Positions{}, err
+	}
+	pushURL, err := url.Parse(cfg.PushURL)
+	if err != nil || (pushURL.Scheme != "http" && pushURL.Scheme != "https") || pushURL.Host == "" {
+		return Positions{}, fmt.Errorf("PUSH_HTTP_URL must be an HTTP URL with host")
+	}
+	return cfg, nil
+}
+
+func loadTelemetry() (Telemetry, error) {
+	var cfg Telemetry
+	cfg.ServiceName = optional("OTEL_SERVICE_NAME", "trip-service")
+	cfg.Endpoint = optional("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318")
+	cfg.Protocol = optional("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")
+	switch cfg.Protocol {
 	case "http/protobuf", "grpc":
 	default:
-		return Config{}, fmt.Errorf("OTEL_EXPORTER_OTLP_PROTOCOL must be http/protobuf or grpc")
+		return Telemetry{}, fmt.Errorf("OTEL_EXPORTER_OTLP_PROTOCOL must be http/protobuf or grpc")
 	}
-	cfg.Telemetry.Sampler = optional("OTEL_TRACES_SAMPLER", "parentbased_always_on")
-	switch cfg.Telemetry.Sampler {
+	cfg.Sampler = optional("OTEL_TRACES_SAMPLER", "parentbased_always_on")
+	switch cfg.Sampler {
 	case "always_on", "always_off", "traceidratio", "parentbased_always_on", "parentbased_always_off", "parentbased_traceidratio":
 	default:
-		return Config{}, fmt.Errorf("OTEL_TRACES_SAMPLER has an unsupported value")
+		return Telemetry{}, fmt.Errorf("OTEL_TRACES_SAMPLER has an unsupported value")
 	}
-	cfg.Telemetry.SamplerArg = optional("OTEL_TRACES_SAMPLER_ARG", "")
-	if cfg.Telemetry.SamplerArg != "" {
-		ratio, err := strconv.ParseFloat(cfg.Telemetry.SamplerArg, 64)
+	cfg.SamplerArg = optional("OTEL_TRACES_SAMPLER_ARG", "")
+	if cfg.SamplerArg != "" {
+		ratio, err := strconv.ParseFloat(cfg.SamplerArg, 64)
 		if err != nil || ratio < 0 || ratio > 1 {
-			return Config{}, fmt.Errorf("OTEL_TRACES_SAMPLER_ARG must be a number between 0 and 1")
+			return Telemetry{}, fmt.Errorf("OTEL_TRACES_SAMPLER_ARG must be a number between 0 and 1")
 		}
 	}
 	return cfg, nil
@@ -147,6 +204,23 @@ func optional(name, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+func optionalDuration(name, fallback string) (time.Duration, error) {
+	value, err := time.ParseDuration(optional(name, fallback))
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration (for example, 5s)", name)
+	}
+	return value, nil
+}
+
+func optionalInt(name string, fallback, minimum int) (int, error) {
+	raw := optional(name, strconv.Itoa(fallback))
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < minimum {
+		return 0, fmt.Errorf("%s must be an integer of at least %d", name, minimum)
+	}
+	return value, nil
 }
 
 func required(name string) (string, error) {
