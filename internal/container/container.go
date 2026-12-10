@@ -15,6 +15,7 @@ import (
 
 	"github.com/murmyauuu/template/api"
 	"github.com/murmyauuu/template/internal/config"
+	"github.com/murmyauuu/template/internal/consumer/tripcommands"
 	pushgateway "github.com/murmyauuu/template/internal/gateway/push"
 	rpcserver "github.com/murmyauuu/template/internal/grpc/server"
 	rpctrip "github.com/murmyauuu/template/internal/grpc/trip"
@@ -123,6 +124,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		return nil, fmt.Errorf("build Push gateway: %w", err)
 	}
 	var publisher ucfinish.CompletedPublisher
+	var consumer *tripcommands.Consumer
 	closeProducer := func() {}
 	if len(cfg.Kafka.Brokers) != 0 {
 		producer, err := kafka.NewProducer(cfg.Kafka.Brokers, cfg.Kafka.EventsTopic, meter)
@@ -133,6 +135,15 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 			return nil, fmt.Errorf("build Kafka producer: %w", err)
 		}
 		publisher, closeProducer = producer, producer.Close
+		consumer, err = tripcommands.New(cfg.Kafka.Brokers, cfg.Kafka.CommandsTopic, cfg.Kafka.ConsumerGroup,
+			uccreate.NewCommandUsecase(createUC, repo), logger, meter)
+		if err != nil {
+			closeProducer()
+			gateway.Close()
+			pool.Close()
+			_ = shutdown(ctx)
+			return nil, fmt.Errorf("build Kafka consumer: %w", err)
+		}
 	}
 	finishUC := ucfinish.New(repo, tx, history, metrics, logger, publisher)
 	grpcServer, err := rpcserver.New(&rpctrip.Service{
@@ -140,11 +151,36 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		Add: positionCreateUC, List: positionListUC, Queue: queue,
 	}, logger, meter)
 	if err != nil {
+		if consumer != nil {
+			consumer.Close()
+		}
 		closeProducer()
 		gateway.Close()
 		pool.Close()
 		_ = shutdown(ctx)
 		return nil, fmt.Errorf("build gRPC server: %w", err)
+	}
+
+	stopConsumer := func(context.Context) error { return nil }
+	if consumer != nil {
+		consumeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		workCtx, cancelWork := context.WithCancel(context.WithoutCancel(ctx))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer cancelWork()
+			consumer.Run(consumeCtx, workCtx)
+		}()
+		stopConsumer = func(ctx context.Context) error {
+			cancel()
+			select {
+			case <-done:
+				return nil
+			case <-ctx.Done():
+				cancelWork()
+				return ctx.Err()
+			}
+		}
 	}
 
 	scanner := positions.NewScanner(
@@ -203,11 +239,13 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	c := &Container{Server: srv, GRPC: grpcServer, Logger: logger, Shutdown: func(ctx context.Context) error {
 		grpcStopped := make(chan error, 1)
 		go func() { grpcStopped <- grpcServer.Shutdown(ctx) }()
+		consumerStopped := make(chan error, 1)
+		go func() { consumerStopped <- stopConsumer(ctx) }()
 		err := srv.Shutdown(ctx)
 		if err != nil {
 			err = errors.Join(err, srv.Close())
 		}
-		err = errors.Join(err, <-grpcStopped)
+		err = errors.Join(err, <-grpcStopped, <-consumerStopped)
 		err = errors.Join(err, background.stop(ctx))
 		closeProducer()
 		pool.Close()
