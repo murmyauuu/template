@@ -1,6 +1,7 @@
 package trip
 
 import (
+	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,10 +22,10 @@ type Coordinates struct {
 // validate проверяет границы WGS 84. Поле нужно в сообщении об ошибке, чтобы
 // клиент видел, какая именно координата не прошла проверку.
 func (c Coordinates) validate(field string) error {
-	if c.Latitude < -90 || c.Latitude > 90 {
+	if math.IsNaN(c.Latitude) || c.Latitude < -90 || c.Latitude > 90 {
 		return ValidationError{Field: field + ".latitude", Reason: "latitude must be between -90 and 90"}
 	}
-	if c.Longitude < -180 || c.Longitude > 180 {
+	if math.IsNaN(c.Longitude) || c.Longitude < -180 || c.Longitude > 180 {
 		return ValidationError{Field: field + ".longitude", Reason: "longitude must be between -180 and 180"}
 	}
 	return nil

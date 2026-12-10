@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+
+	"google.golang.org/grpc"
 
 	"github.com/murmyauuu/template/internal/config"
 	"github.com/murmyauuu/template/internal/container"
@@ -31,31 +34,60 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var listenerConfig net.ListenConfig
+	httpListener, err := listenerConfig.Listen(ctx, "tcp", cfg.HTTP.Addr)
+	if err != nil {
+		return fmt.Errorf("listen HTTP: %w", err)
+	}
+	defer func() { _ = httpListener.Close() }()
+	grpcListener, err := listenerConfig.Listen(ctx, "tcp", cfg.GRPC.Addr)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
+	}
+	defer func() { _ = grpcListener.Close() }()
+
+	return serve(ctx, cfg, httpListener, grpcListener)
+}
+
+func serve(ctx context.Context, cfg config.Config, httpListener, grpcListener net.Listener) error {
 	c, err := container.New(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("failed to build container: %w", err)
 	}
 	logger := c.Logger
 
-	serverErrors := make(chan error, 1)
+	serverErrors := make(chan error, 2)
 	go func() {
-		serverErrors <- c.Server.ListenAndServe()
+		err := c.Server.Serve(httpListener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		} else if err != nil {
+			err = fmt.Errorf("serve HTTP: %w", err)
+		}
+		serverErrors <- err
 	}()
-	logger.Info("HTTP server starting", "addr", cfg.HTTP.Addr)
+	go func() {
+		err := c.GRPC.Serve(grpcListener)
+		if errors.Is(err, grpc.ErrServerStopped) {
+			err = nil
+		} else if err != nil {
+			err = fmt.Errorf("serve gRPC: %w", err)
+		}
+		serverErrors <- err
+	}()
+	logger.Info("HTTP server starting", "addr", httpListener.Addr().String())
+	logger.Info("gRPC server starting", "addr", grpcListener.Addr().String())
 
 	var serveErr error
 	select {
 	case <-ctx.Done():
 		logger.Info("shutdown requested")
-	case err := <-serverErrors:
-		if !errors.Is(err, http.ErrServerClosed) {
-			serveErr = fmt.Errorf("serve HTTP: %w", err)
-		}
+	case serveErr = <-serverErrors:
 	}
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 	defer cancel()
 	if err := c.Shutdown(shutdownCtx); err != nil {
-		logger.Error("shutdown failed", "error", err)
+		return errors.Join(serveErr, fmt.Errorf("shutdown: %w", err))
 	}
 	if serveErr != nil {
 		return serveErr

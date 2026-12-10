@@ -1,9 +1,9 @@
 # TripGo
 
 Сервис поездок для курса «Разработка микросервисов на Go».
-Текущая работа — лабораторная № 4: подготовлены protobuf-контракты,
-генерация и конфигурационный каркас. gRPC-сервер, gRPC-гейтвей Push Service,
-producer, consumer, DLQ и поток координат ещё не реализованы.
+Текущая работа — лабораторная № 4. Сервис поездок доступен по HTTP и gRPC.
+gRPC-гейтвей Push Service, producer, consumer, DLQ и поток координат
+ещё не реализованы.
 
 ## Состояние
 
@@ -188,7 +188,7 @@ HTTP-клиент, пул базы.
 | `POSITION_QUEUE_SIZE` | Ёмкость очереди, по умолчанию `100` |
 | `PUSH_HTTP_URL` | Адрес Push Service, создаётся `tripgoctl` в `.env` |
 | `PUSH_REQUEST_TIMEOUT` | Таймаут одного запроса к Push Service, по умолчанию `1s` |
-| `GRPC_ADDR` | Подготовленный адрес gRPC-сервера, по умолчанию `:9091`; сервер пока не запускается |
+| `GRPC_ADDR` | Адрес gRPC-сервера, по умолчанию `:9091` |
 | `PUSH_GRPC_ADDR` | Подготовленный адрес Push Service `host:port`; пока используется HTTP-гейтвей |
 | `BROKER_BROKERS` | Подготовленный список адресов Kafka `host:port` через запятую |
 | `TRIP_EVENTS_TOPIC` | Топик событий, по умолчанию `trip.events.v1` |
@@ -261,8 +261,9 @@ curl -i http://localhost:8080/ready
 Если подключение не удалось, сервис завершается с ошибкой до запуска HTTP.
 Размер пула, время жизни и таймаут подключения берутся из env.
 
-`SIGINT` (Ctrl+C) и `SIGTERM` запускают остановку: сервер прекращает принимать
-соединения, дожидается текущих запросов, затем закрывает пул. На весь процесс
+`SIGINT` (Ctrl+C) и `SIGTERM` запускают остановку. HTTP и gRPC прекращают
+принимать соединения и дожидаются текущих запросов. Затем останавливаются
+фоновые задачи и закрывается пул PostgreSQL. На весь процесс
 отведён `SHUTDOWN_TIMEOUT`. Если бюджет исчерпан, процесс пишет ошибку в лог
 и завершается с ненулевым кодом. Логи выводятся в stdout в формате JSON.
 
@@ -298,6 +299,34 @@ make migrate-status
 Уже применённые SQL-файлы не редактируются; изменения схемы идут новыми миграциями.
 
 ## Проверка операций
+
+### gRPC
+
+Сервис `tripgo.trip.v1.TripService` предоставляет `CreateTrip`, `GetTrip`,
+`FinishTrip`, `AddPosition` и `ListPositions`. Для `ListPositions` доступны
+включительные границы `from` и `to` и параметр `limit`.
+`CreateTrip` по gRPC принимает поля protobuf-запроса. HTTP-заголовок
+`Idempotency-Key` относится к HTTP API.
+
+Health и reflection доступны на том же адресе. Пример для локального запуска:
+
+```sh
+grpcurl -plaintext localhost:9091 list
+grpcurl -plaintext -d '{"service":"tripgo.trip.v1.TripService"}' localhost:9091 grpc.health.v1.Health/Check
+```
+
+Для RPC пишутся логи и серверные спаны. Гистограмма `rpc.server.duration`
+измеряется в секундах с атрибутами `rpc.method` и `rpc.grpc.status_code`.
+
+| Ошибка | Код gRPC |
+|---|---|
+| Ошибка валидации | `INVALID_ARGUMENT` |
+| Поездка отсутствует | `NOT_FOUND` |
+| Поездка завершена | `FAILED_PRECONDITION` |
+| У водителя есть активная поездка | `ALREADY_EXISTS` |
+| Внутренняя ошибка | `INTERNAL` |
+
+### HTTP
 
 При запущенном сервисе:
 

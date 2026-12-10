@@ -2,6 +2,7 @@ package trip
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -60,6 +61,8 @@ func TestNewTrip(t *testing.T) {
 		{name: "empty user id", change: func(a *args) { a.userID = uuid.Nil }, wantField: "user_id"},
 		{name: "empty driver id", change: func(a *args) { a.driverID = uuid.Nil }, wantField: "driver_id"},
 		{name: "start latitude above 90", change: func(a *args) { a.start.Latitude = 91 }, wantField: "start_point.latitude"},
+		{name: "NaN latitude", change: func(a *args) { a.start.Latitude = math.NaN() }, wantField: "start_point.latitude"},
+		{name: "NaN longitude", change: func(a *args) { a.end.Longitude = math.NaN() }, wantField: "end_point.longitude"},
 		{name: "start longitude below -180", change: func(a *args) { a.start.Longitude = -181 }, wantField: "start_point.longitude"},
 		{name: "end latitude below -90", change: func(a *args) { a.end.Latitude = -91 }, wantField: "end_point.latitude"},
 		{name: "end longitude above 180", change: func(a *args) { a.end.Longitude = 181 }, wantField: "end_point.longitude"},

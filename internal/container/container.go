@@ -16,6 +16,8 @@ import (
 	"github.com/murmyauuu/template/api"
 	"github.com/murmyauuu/template/internal/config"
 	pushgateway "github.com/murmyauuu/template/internal/gateway/push"
+	rpcserver "github.com/murmyauuu/template/internal/grpc/server"
+	rpctrip "github.com/murmyauuu/template/internal/grpc/trip"
 	httpx "github.com/murmyauuu/template/internal/http"
 	"github.com/murmyauuu/template/internal/http/domainerror"
 	"github.com/murmyauuu/template/internal/http/middleware"
@@ -38,6 +40,7 @@ import (
 
 type Container struct {
 	Server   *http.Server
+	GRPC     *rpcserver.Server
 	Logger   *slog.Logger
 	Shutdown func(context.Context) error
 }
@@ -106,8 +109,24 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	meter := otelMeter()
 	metrics := telemetry.NewTripMetrics(meter)
 
-	gateway := pushgateway.New(cfg.Positions.PushURL, cfg.Positions.PushTimeout)
+	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
+	getUC := ucget.New(repo)
+	finishUC := ucfinish.New(repo, tx, history, metrics, logger)
+	positionCreateUC := ucpositioncreate.New(repo, tx, metrics)
+	positionListUC := ucpositionlist.New(repo)
+
 	queue := positions.NewQueue(cfg.Positions.QueueSize, metrics, logger)
+	grpcServer, err := rpcserver.New(&rpctrip.Service{
+		Create: createUC, Get: getUC, Finish: finishUC,
+		Add: positionCreateUC, List: positionListUC, Queue: queue,
+	}, logger, meter)
+	if err != nil {
+		pool.Close()
+		_ = shutdown(ctx)
+		return nil, fmt.Errorf("build gRPC server: %w", err)
+	}
+
+	gateway := pushgateway.New(cfg.Positions.PushURL, cfg.Positions.PushTimeout)
 	scanner := positions.NewScanner(
 		repo, queue, cfg.Positions.StaleAfter,
 		positions.NewTicker(cfg.Positions.CheckInterval),
@@ -132,12 +151,6 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		cancelWorkers: cancelWorkers,
 		closeGateway:  gateway.Close,
 	}
-
-	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
-	getUC := ucget.New(repo)
-	finishUC := ucfinish.New(repo, tx, history, metrics, logger)
-	positionCreateUC := ucpositioncreate.New(repo, tx, metrics)
-	positionListUC := ucpositionlist.New(repo)
 
 	createHandler := &tripcreate.Handler{Usecase: createUC, Logger: logger}
 	getHandler := &tripget.Handler{Usecase: getUC, Logger: logger}
@@ -167,9 +180,14 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		IdleTimeout:       cfg.HTTP.IdleTimeout,
 	}
 
-	c := &Container{Server: srv, Logger: logger, Shutdown: func(ctx context.Context) error {
-		var err error
-		err = errors.Join(err, srv.Shutdown(ctx))
+	c := &Container{Server: srv, GRPC: grpcServer, Logger: logger, Shutdown: func(ctx context.Context) error {
+		grpcStopped := make(chan error, 1)
+		go func() { grpcStopped <- grpcServer.Shutdown(ctx) }()
+		err := srv.Shutdown(ctx)
+		if err != nil {
+			err = errors.Join(err, srv.Close())
+		}
+		err = errors.Join(err, <-grpcStopped)
 		err = errors.Join(err, background.stop(ctx))
 		pool.Close()
 		// Коллектор может быть недоступен: это не должно срывать остановку сервиса.
