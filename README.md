@@ -1,7 +1,9 @@
 # TripGo
 
 Сервис поездок для курса «Разработка микросервисов на Go».
-Текущая работа — лабораторная № 2: архитектура, качество кода и observability.
+Текущая работа — лабораторная № 4: подготовлены protobuf-контракты,
+генерация и конфигурационный каркас. gRPC-сервер, gRPC-гейтвей Push Service,
+producer, consumer, DLQ и поток координат ещё не реализованы.
 
 ## Состояние
 
@@ -47,7 +49,8 @@
 
 ## Требования
 
-- Go 1.24 или новее;
+- Go 1.26 или новее;
+- `protoc` (генерация проверяется с `libprotoc 36.2`);
 - Docker с запущенным daemon;
 - GNU Make;
 - `tripgoctl` из [course-infra](https://github.com/course-go-autumn-2026/course-infra).
@@ -58,8 +61,9 @@
 
 ## Окружение
 
-В корне уже лежит `environment.toml` для лабораторной № 1.
-Он включает только PostgreSQL.
+В корне лежит официальный `environment.toml` лабораторной № 4:
+PostgreSQL, observability, Push Service и Redpanda.
+Новые компоненты приложения на этом этапе не запускаются.
 
 В терминале Linux/macOS из корня проекта:
 
@@ -86,9 +90,11 @@ cd /mnt/d/template
 
 Адрес PostgreSQL берётся из `.env`, который создаёт `tripgoctl`.
 Этот файл, каталог `.tripgo/` и собранные бинарники исключены из Git.
-Makefile загружает `.env.example`, затем `.env`: локальные адреса из `tripgoctl`
-заменяют значения примера. Настройки можно переопределить при вызове Make,
-например `make run HTTP_ADDR=:8081`.
+Makefile загружает безопасный `.env.example` для всех целей. Только `run`,
+`migrate`, `migrate-down` и `migrate-status` дополнительно читают `.env`.
+`generate`, `build`, `test`, `test-integration` и `lint` этот файл не читают;
+совместный вызов этих целей с runtime-целями запрещён.
+Настройки можно переопределить при вызове Make, например `make run HTTP_ADDR=:8081`.
 
 ## Наблюдаемость
 
@@ -182,6 +188,18 @@ HTTP-клиент, пул базы.
 | `POSITION_QUEUE_SIZE` | Ёмкость очереди, по умолчанию `100` |
 | `PUSH_HTTP_URL` | Адрес Push Service, создаётся `tripgoctl` в `.env` |
 | `PUSH_REQUEST_TIMEOUT` | Таймаут одного запроса к Push Service, по умолчанию `1s` |
+| `GRPC_ADDR` | Подготовленный адрес gRPC-сервера, по умолчанию `:9091`; сервер пока не запускается |
+| `PUSH_GRPC_ADDR` | Подготовленный адрес Push Service `host:port`; пока используется HTTP-гейтвей |
+| `BROKER_BROKERS` | Подготовленный список адресов Kafka `host:port` через запятую |
+| `TRIP_EVENTS_TOPIC` | Топик событий, по умолчанию `trip.events.v1` |
+| `TRIP_COMMANDS_TOPIC` | Топик команд, по умолчанию `trip.commands.v1` |
+| `TRIP_COMMANDS_DLQ_TOPIC` | Топик ошибок команд, по умолчанию `trip.commands.v1.dlq` |
+| `CONSUMER_GROUP` | Группа потребителя, по умолчанию `trip-service` |
+
+Адреса gRPC и брокеров проверяются без открытия соединений. `PUSH_GRPC_ADDR`
+и `BROKER_BROKERS` пока могут отсутствовать: новые компоненты не подключены.
+`PUSH_HTTP_URL` остаётся обязательным для текущего HTTP-гейтвея.
+При подключении новых компонентов проверка обязательных адресов будет расширена.
 
 Продолжительности записываются с единицей измерения, например `5s` или `30m`.
 При ошибке конфигурации возвращается имя переменной; пароль из URL в ошибку
@@ -189,8 +207,18 @@ HTTP-клиент, пул базы.
 
 ## Генерация и сборка
 
-`oapi-codegen` версии `v2.5.1` и `goose` версии `v3.24.1` закреплены в `go.mod`
-как Go tools. Отдельная глобальная установка не нужна.
+В `go.mod` закреплены Go tools: `oapi-codegen v2.5.1`, `mockgen v0.6.0`,
+`goose v3.24.1`, `protoc-gen-go v1.36.12` и `protoc-gen-go-grpc v1.6.2`.
+Глобальная установка Go-плагинов не нужна. `make generate` получает пути
+к protobuf-плагинам через `go tool -n`; требуются Go, GNU Make, `mkdir`
+и установленный `protoc` в PATH. Другой путь задаётся как `make generate PROTOC=/путь/к/protoc`.
+
+`make generate` обновляет OpenAPI, все моки и оба protobuf-контракта.
+Результаты protobuf лежат в `internal/generated/{trip,push}/v1/`.
+Go-пакет опубликованного `push.proto` переопределяется опциями `Mpush/v1/push.proto`
+для обоих плагинов, сам контракт не меняется.
+Собственный `trip_service.proto` содержит пять unary-методов и server-streaming
+`WatchTripPositions`; наличие generated-кода не означает реализацию сервера.
 
 ```sh
 make generate
@@ -199,10 +227,12 @@ go vet ./...
 make test
 ```
 
-В `api/oapi-codegen.yaml` перечислены операции текущей работы:
-`createTrip`, `getTrip`, `finishTrip`, `health`, `ready`.
+В `api/oapi-codegen.yaml` перечислены операции:
+`createTrip`, `getTrip`, `finishTrip`, `createTripPosition`, `listTripPositions`,
+`health`, `ready`.
 Результат лежит в `api/trip.gen.go`; этот файл не редактируется вручную.
-Исходные файлы в `contracts/` скопированы из курса без изменений.
+Опубликованные OpenAPI, `push.proto` и форматы событий не изменяются.
+`trip_service.proto` — собственный дополняемый контракт сервиса.
 `make test` запускает все тесты с `-race` и печатает итоговое покрытие
 пакетов `internal/domain/...` и `internal/usecase/...` (порог — не ниже 50%).
 
@@ -416,10 +446,10 @@ docker image inspect trip-service:lab2 --format '{{.Size}}'
 cmd/trip-service/    точка входа приложения
 internal/           код сервиса
 api/                сгенерированные HTTP-типы и интерфейсы
-contracts/          неизменённые контракты курса
+contracts/          опубликованные контракты и собственный trip_service.proto
 migrations/         SQL-миграции goose
 deploy/             файлы контейнерного запуска
 ```
 
-Все работы выполняются в одном репозитории. Лабораторная № 2 ведётся
-в ветке `homework/02`; PR направляется в `main` и остаётся открытым до проверки.
+Все работы выполняются в одном репозитории. Лабораторная № 4 ведётся
+в ветке `homework/04`; подготовлен только первый этап без запуска новых компонентов.

@@ -15,10 +15,25 @@ type Config struct {
 	HTTP            HTTP
 	Database        Database
 	Telemetry       Telemetry
+	GRPC            GRPC
+	Kafka           Kafka
 	Positions       Positions
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration
 	IdempotencyTTL  time.Duration
+}
+
+type Kafka struct {
+	Brokers          []string
+	EventsTopic      string
+	CommandsTopic    string
+	CommandsDLQTopic string
+	ConsumerGroup    string
+}
+
+type GRPC struct {
+	Addr     string
+	PushAddr string
 }
 
 type Positions struct {
@@ -127,6 +142,14 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
 	}
 
+	cfg.GRPC, err = loadGRPC()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Kafka, err = loadKafka()
+	if err != nil {
+		return Config{}, err
+	}
 	cfg.Positions, err = loadPositions()
 	if err != nil {
 		return Config{}, err
