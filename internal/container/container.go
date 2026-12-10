@@ -135,7 +135,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 			return nil, fmt.Errorf("build Kafka producer: %w", err)
 		}
 		publisher, closeProducer = producer, producer.Close
-		consumer, err = tripcommands.New(cfg.Kafka.Brokers, cfg.Kafka.CommandsTopic, cfg.Kafka.ConsumerGroup,
+		consumer, err = tripcommands.New(cfg.Kafka.Brokers, cfg.Kafka.CommandsTopic, cfg.Kafka.ConsumerGroup, cfg.Kafka.CommandsDLQTopic,
 			uccreate.NewCommandUsecase(createUC, repo), logger, meter)
 		if err != nil {
 			closeProducer()

@@ -34,23 +34,8 @@ func TestKafkaCommandCreatesExactlyOneTrip(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
 	driverID, commandID := uuid.New(), uuid.New()
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := pool.Exec(cleanup, "DELETE FROM trips WHERE driver_id = $1", driverID); err != nil {
-			t.Error(err)
-		}
-	}()
-	tx := transaction.NewTxManager(pool, 5*time.Second)
-	repo := repository.NewRepository(pool, 5*time.Second)
-	history := repository.NewHistoryRepository(pool, 5*time.Second)
-	usecase := create.NewCommandUsecase(create.New(repo, tx, history, nil, 0, integrationMetrics{}, nil), repo)
+	pool, usecase := integrationUsecase(t, ctx, databaseURL, driverID)
 	replies := make(chan create.Output, 2)
 	handler := creatorFunc(func(ctx context.Context, id uuid.UUID, in create.Input) (create.Output, error) {
 		if id != commandID {
@@ -63,7 +48,7 @@ func TestKafkaCommandCreatesExactlyOneTrip(t *testing.T) {
 		return out, err
 	})
 	addresses := strings.Split(brokers, ",")
-	consumer, err := New(addresses, topic, "tripgo-test-"+uuid.NewString(), handler,
+	consumer, err := New(addresses, topic, "tripgo-test-"+uuid.NewString(), topic+".dlq", handler,
 		slog.New(slog.DiscardHandler), noop.NewMeterProvider().Meter("test"))
 	if err != nil {
 		t.Fatal(err)
@@ -109,4 +94,24 @@ func TestKafkaCommandCreatesExactlyOneTrip(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM trips WHERE driver_id = $1", driverID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("поездок = %d, ошибка = %v", count, err)
 	}
+}
+
+func integrationUsecase(t *testing.T, ctx context.Context, databaseURL string, driverID uuid.UUID) (*pgxpool.Pool, *create.CommandUsecase) {
+	t.Helper()
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(cleanup, "DELETE FROM trips WHERE driver_id = $1", driverID); err != nil {
+			t.Error(err)
+		}
+	})
+	tx := transaction.NewTxManager(pool, 5*time.Second)
+	repo := repository.NewRepository(pool, 5*time.Second)
+	history := repository.NewHistoryRepository(pool, 5*time.Second)
+	return pool, create.NewCommandUsecase(create.New(repo, tx, history, nil, 0, integrationMetrics{}, nil), repo)
 }

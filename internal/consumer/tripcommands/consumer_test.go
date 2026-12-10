@@ -52,6 +52,7 @@ func TestProcessFetchesCommitsSuccessAndDuplicateWithFailedPartitionPaused(t *te
 	first, failed, later, duplicate := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	client := &partitionStub{}
 	c := Consumer{logger: slog.New(slog.DiscardHandler), consumed: consumed}
+	c.publishDLQ = func(context.Context, *kgo.Record) error { return errors.New("DLQ недоступен") }
 	c.create = creatorFunc(func(_ context.Context, id uuid.UUID, in create.Input) (create.Output, error) {
 		if in.DriverId != driver || in.Price != 150 {
 			t.Errorf("неверный вход сценария: %+v", in)

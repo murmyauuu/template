@@ -2,9 +2,11 @@ package tripcommands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -23,18 +25,30 @@ type partitionClient interface {
 }
 
 type Consumer struct {
-	client   *kgo.Client
-	create   tripCreator
-	logger   *slog.Logger
-	consumed metric.Int64Counter
+	client                 *kgo.Client
+	create                 tripCreator
+	logger                 *slog.Logger
+	consumed               metric.Int64Counter
+	topic, group, dlqTopic string
+	publishDLQ             func(context.Context, *kgo.Record) error
+	lag                    atomic.Int64
+	lagRegistration        metric.Registration
 }
 
-func New(brokers []string, topic, group string, create tripCreator, logger *slog.Logger, meter metric.Meter) (*Consumer, error) {
+func New(brokers []string, topic, group, dlqTopic string, create tripCreator, logger *slog.Logger, meter metric.Meter) (*Consumer, error) {
+	if dlqTopic == "" || dlqTopic == topic {
+		return nil, errors.New("топик DLQ должен отличаться от топика команд")
+	}
 	consumed, err := meter.Int64Counter("tripgo.commands.consumed")
 	if err != nil {
 		return nil, fmt.Errorf("создать счётчик обработанных команд: %w", err)
 	}
+	dlqDuration, err := meter.Float64Histogram("messaging.publish.duration", metric.WithUnit("s"))
+	if err != nil {
+		return nil, fmt.Errorf("создать гистограмму отправки в DLQ: %w", err)
+	}
 	client, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.ConsumerGroup(group), kgo.ConsumeTopics(topic),
+		kgo.DisableIdempotentWrite(), kgo.RecordRetries(0), kgo.RecordDeliveryTimeout(dlqTimeout), kgo.ProduceRequestTimeout(dlqTimeout),
 		kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll(), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 		kgo.OnPartitionsRevoked(func(_ context.Context, client *kgo.Client, revoked map[string][]int32) {
 			client.ResumeFetchPartitions(revoked)
@@ -46,11 +60,33 @@ func New(brokers []string, topic, group string, create tripCreator, logger *slog
 	if err != nil {
 		return nil, fmt.Errorf("создать клиент Kafka consumer: %w", err)
 	}
-	return &Consumer{client: client, create: create, logger: logger, consumed: consumed}, nil
+	destination := metric.WithAttributes(attribute.String("messaging.destination.name", dlqTopic))
+	c := &Consumer{
+		client: client, create: create, logger: logger, consumed: consumed, topic: topic, group: group, dlqTopic: dlqTopic,
+		publishDLQ: func(ctx context.Context, record *kgo.Record) error {
+			start := time.Now()
+			err := sendDLQ(ctx, client, record)
+			dlqDuration.Record(ctx, time.Since(start).Seconds(), destination)
+			return err
+		},
+	}
+	c.lagRegistration, err = c.registerLag(meter)
+	if err != nil {
+		client.CloseAllowingRebalance()
+		return nil, fmt.Errorf("зарегистрировать измерение лага: %w", err)
+	}
+	return c, nil
 }
 
 func (c *Consumer) Run(ctx, work context.Context) {
 	defer c.Close()
+	samplerCtx, stopSampler := context.WithCancel(ctx)
+	var sampler sync.WaitGroup
+	sampler.Go(func() { c.sampleLag(samplerCtx) })
+	defer func() {
+		stopSampler()
+		sampler.Wait()
+	}()
 	for ctx.Err() == nil {
 		fetches := c.client.PollRecords(ctx, maxPollRecords)
 		if fetches.IsClientClosed() {
@@ -67,6 +103,9 @@ func (c *Consumer) Run(ctx, work context.Context) {
 }
 
 func (c *Consumer) Close() {
+	if err := c.lagRegistration.Unregister(); err != nil {
+		c.logger.Warn("ошибка отключения метрики лага Kafka", "error", err)
+	}
 	c.client.CloseAllowingRebalance()
 }
 
@@ -103,17 +142,9 @@ func (c *Consumer) processPartition(ctx, work context.Context, client partitionC
 }
 
 func (c *Consumer) processRecord(ctx context.Context, client partitionClient, record *kgo.Record) error {
-	cmd, err := decode(record)
+	result, err := c.handle(ctx, record)
 	if err != nil {
 		return err
-	}
-	out, err := c.create.Execute(ctx, cmd.ID, cmd.input())
-	if err != nil {
-		return err
-	}
-	result := "duplicate"
-	if out.Fresh {
-		result = "ok"
 	}
 	c.consumed.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 	commitCtx, cancel := context.WithTimeout(ctx, commitTimeout)
@@ -122,4 +153,31 @@ func (c *Consumer) processRecord(ctx context.Context, client partitionClient, re
 		return fmt.Errorf("подтвердить offset: %w", err)
 	}
 	return nil
+}
+
+func (c *Consumer) handle(ctx context.Context, record *kgo.Record) (string, error) {
+	cmd, err := decode(record)
+	if err != nil {
+		return c.deadLetter(ctx, record, "invalid_message", err)
+	}
+	out, err := c.create.Execute(ctx, cmd.ID, cmd.input())
+	if err != nil {
+		return c.deadLetter(ctx, record, "processing_error", err)
+	}
+	if out.Fresh {
+		return "ok", nil
+	}
+	return "duplicate", nil
+}
+
+func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, reason string, cause error) (string, error) {
+	if ctx.Err() != nil {
+		return "", errors.Join(cause, ctx.Err())
+	}
+	if err := c.publishDLQ(ctx, dlqRecord(c.dlqTopic, record, reason, cause)); err != nil {
+		return "", errors.Join(cause, fmt.Errorf("отправить в DLQ: %w", err))
+	}
+	c.logger.ErrorContext(ctx, "команда отправлена в DLQ", "topic", record.Topic, "partition", record.Partition,
+		"offset", record.Offset, "dlq_topic", c.dlqTopic, "reason", reason, "error", cause)
+	return "dlq", nil
 }
