@@ -116,17 +116,23 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	positionListUC := ucpositionlist.New(repo)
 
 	queue := positions.NewQueue(cfg.Positions.QueueSize, metrics, logger)
+	gateway, err := newPushGateway(cfg, logger, meter)
+	if err != nil {
+		pool.Close()
+		_ = shutdown(ctx)
+		return nil, fmt.Errorf("build Push gateway: %w", err)
+	}
 	grpcServer, err := rpcserver.New(&rpctrip.Service{
 		Create: createUC, Get: getUC, Finish: finishUC,
 		Add: positionCreateUC, List: positionListUC, Queue: queue,
 	}, logger, meter)
 	if err != nil {
+		gateway.Close()
 		pool.Close()
 		_ = shutdown(ctx)
 		return nil, fmt.Errorf("build gRPC server: %w", err)
 	}
 
-	gateway := pushgateway.New(cfg.Positions.PushURL, cfg.Positions.PushTimeout)
 	scanner := positions.NewScanner(
 		repo, queue, cfg.Positions.StaleAfter,
 		positions.NewTicker(cfg.Positions.CheckInterval),
@@ -243,6 +249,22 @@ func (s *server) Ready(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, "application/json", api.HealthResponse{Status: api.Ok})
+}
+
+type pushConnection interface {
+	positions.PushGateway
+	Close()
+}
+
+func newPushGateway(cfg config.Config, logger *slog.Logger, meter metric.Meter) (pushConnection, error) {
+	if cfg.GRPC.PushAddr != "" {
+		gateway, err := pushgateway.NewGRPC(cfg.GRPC.PushAddr, cfg.Positions.PushTimeout, logger, meter)
+		if err != nil {
+			return nil, err
+		}
+		return gateway, nil
+	}
+	return pushgateway.New(cfg.Positions.PushURL, cfg.Positions.PushTimeout), nil
 }
 
 func otelMeter() metric.Meter {

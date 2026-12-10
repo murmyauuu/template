@@ -2,8 +2,8 @@
 
 Сервис поездок для курса «Разработка микросервисов на Go».
 Текущая работа — лабораторная № 4. Сервис поездок доступен по HTTP и gRPC.
-gRPC-гейтвей Push Service, producer, consumer, DLQ и поток координат
-ещё не реализованы.
+Push Service вызывается по gRPC или HTTP в зависимости от конфигурации.
+Producer, consumer, DLQ и поток координат ещё не реализованы.
 
 ## Состояние
 
@@ -152,7 +152,7 @@ flowchart LR
 обработки содержит `link` на спан проверки.
 
 Порядок остановки: HTTP-сервер, сканер, очередь, воркеры, рабочий контекст,
-HTTP-клиент, пул базы.
+клиент Push Service, пул базы.
 
 ## Конфигурация
 
@@ -186,19 +186,25 @@ HTTP-клиент, пул базы.
 | `POSITION_STALE_AFTER` | Возраст координаты, после которого поездку опрашиваем, по умолчанию `60s` |
 | `POSITION_WORKERS` | Число воркеров пула, по умолчанию `4` |
 | `POSITION_QUEUE_SIZE` | Ёмкость очереди, по умолчанию `100` |
-| `PUSH_HTTP_URL` | Адрес Push Service, создаётся `tripgoctl` в `.env` |
+| `PUSH_HTTP_URL` | HTTP-адрес Push Service. Требуется при пустом `PUSH_GRPC_ADDR` |
 | `PUSH_REQUEST_TIMEOUT` | Таймаут одного запроса к Push Service, по умолчанию `1s` |
 | `GRPC_ADDR` | Адрес gRPC-сервера, по умолчанию `:9091` |
-| `PUSH_GRPC_ADDR` | Подготовленный адрес Push Service `host:port`; пока используется HTTP-гейтвей |
+| `PUSH_GRPC_ADDR` | Адрес gRPC Push Service `host:port`, создаётся `tripgoctl` в `.env` |
 | `BROKER_BROKERS` | Подготовленный список адресов Kafka `host:port` через запятую |
 | `TRIP_EVENTS_TOPIC` | Топик событий, по умолчанию `trip.events.v1` |
 | `TRIP_COMMANDS_TOPIC` | Топик команд, по умолчанию `trip.commands.v1` |
 | `TRIP_COMMANDS_DLQ_TOPIC` | Топик ошибок команд, по умолчанию `trip.commands.v1.dlq` |
 | `CONSUMER_GROUP` | Группа потребителя, по умолчанию `trip-service` |
 
-Адреса gRPC и брокеров проверяются без открытия соединений. `PUSH_GRPC_ADDR`
-и `BROKER_BROKERS` пока могут отсутствовать: новые компоненты не подключены.
-`PUSH_HTTP_URL` остаётся обязательным для текущего HTTP-гейтвея.
+При заданном `PUSH_GRPC_ADDR` сервис использует gRPC с одним переиспользуемым
+соединением. При пустом `PUSH_GRPC_ADDR` используется `PUSH_HTTP_URL`.
+Для выбора HTTP при `make run` задайте `PUSH_GRPC_ADDR=` в `.env`.
+`BROKER_BROKERS` может отсутствовать до подключения Kafka.
+
+Исходящий `SendPush` использует `PUSH_REQUEST_TIMEOUT`. Логи содержат
+`grpc_code` при ошибке, а гистограмма `rpc.client.duration` в секундах
+записывает `rpc.method` и `rpc.grpc.status_code`. Коды `UNAVAILABLE`,
+`DEADLINE_EXCEEDED` и `RESOURCE_EXHAUSTED` видны отдельно.
 При подключении новых компонентов проверка обязательных адресов будет расширена.
 
 Продолжительности записываются с единицей измерения, например `5s` или `30m`.

@@ -21,6 +21,19 @@ func TestLab4ConfigDefaults(t *testing.T) {
 	}
 }
 
+func TestPushGRPCDoesNotRequireHTTPURL(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv(testPushGRPCAddr, "push.test:9090")
+	t.Setenv("PUSH_HTTP_URL", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GRPC.PushAddr != "push.test:9090" || cfg.Positions.PushURL != "" {
+		t.Fatalf("gRPC = %+v, HTTP URL = %q", cfg.GRPC, cfg.Positions.PushURL)
+	}
+}
+
 func TestLab4ConfigSettings(t *testing.T) {
 	setRequiredEnv(t)
 	for name, value := range map[string]string{

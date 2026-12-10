@@ -150,7 +150,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.Positions, err = loadPositions()
+	cfg.Positions, err = loadPositions(cfg.GRPC.PushAddr)
 	if err != nil {
 		return Config{}, err
 	}
@@ -161,7 +161,7 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-func loadPositions() (Positions, error) {
+func loadPositions(pushGRPCAddr string) (Positions, error) {
 	var cfg Positions
 	var err error
 	cfg.CheckInterval, err = optionalDuration("POSITION_CHECK_INTERVAL", "30s")
@@ -183,6 +183,9 @@ func loadPositions() (Positions, error) {
 	cfg.PushTimeout, err = optionalDuration("PUSH_REQUEST_TIMEOUT", "1s")
 	if err != nil {
 		return Positions{}, err
+	}
+	if pushGRPCAddr != "" {
+		return cfg, nil
 	}
 	cfg.PushURL, err = required("PUSH_HTTP_URL")
 	if err != nil {
