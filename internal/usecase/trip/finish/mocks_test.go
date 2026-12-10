@@ -149,6 +149,44 @@ func (mr *MockhistoryRepositoryMockRecorder) Append(ctx, tripID, from, to, chang
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Append", reflect.TypeOf((*MockhistoryRepository)(nil).Append), ctx, tripID, from, to, changedAt)
 }
 
+// MockCompletedPublisher is a mock of CompletedPublisher interface.
+type MockCompletedPublisher struct {
+	ctrl     *gomock.Controller
+	recorder *MockCompletedPublisherMockRecorder
+	isgomock struct{}
+}
+
+// MockCompletedPublisherMockRecorder is the mock recorder for MockCompletedPublisher.
+type MockCompletedPublisherMockRecorder struct {
+	mock *MockCompletedPublisher
+}
+
+// NewMockCompletedPublisher creates a new mock instance.
+func NewMockCompletedPublisher(ctrl *gomock.Controller) *MockCompletedPublisher {
+	mock := &MockCompletedPublisher{ctrl: ctrl}
+	mock.recorder = &MockCompletedPublisherMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockCompletedPublisher) EXPECT() *MockCompletedPublisherMockRecorder {
+	return m.recorder
+}
+
+// PublishTripCompleted mocks base method.
+func (m *MockCompletedPublisher) PublishTripCompleted(ctx context.Context, value trip.Trip) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PublishTripCompleted", ctx, value)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// PublishTripCompleted indicates an expected call of PublishTripCompleted.
+func (mr *MockCompletedPublisherMockRecorder) PublishTripCompleted(ctx, value any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishTripCompleted", reflect.TypeOf((*MockCompletedPublisher)(nil).PublishTripCompleted), ctx, value)
+}
+
 // MocktripMetrics is a mock of tripMetrics interface.
 type MocktripMetrics struct {
 	ctrl     *gomock.Controller

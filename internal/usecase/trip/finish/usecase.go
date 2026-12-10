@@ -11,15 +11,16 @@ import (
 )
 
 type Usecase struct {
-	repo    tripRepository
-	tx      txManager
-	history historyRepository
-	logger  *slog.Logger
-	metrics tripMetrics
+	repo      tripRepository
+	tx        txManager
+	history   historyRepository
+	logger    *slog.Logger
+	metrics   tripMetrics
+	publisher CompletedPublisher
 }
 
-func New(repo tripRepository, tx txManager, history historyRepository, metrics tripMetrics, logger *slog.Logger) *Usecase {
-	return &Usecase{repo: repo, tx: tx, history: history, metrics: metrics, logger: logger}
+func New(repo tripRepository, tx txManager, history historyRepository, metrics tripMetrics, logger *slog.Logger, publisher CompletedPublisher) *Usecase {
+	return &Usecase{repo: repo, tx: tx, history: history, metrics: metrics, logger: logger, publisher: publisher}
 }
 
 func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (domaintrip.Trip, error) {
@@ -47,6 +48,12 @@ func (u *Usecase) Execute(ctx context.Context, id uuid.UUID) (domaintrip.Trip, e
 	u.metrics.TripDeactivated(ctx)
 	if u.logger != nil {
 		u.logger.InfoContext(ctx, "trip completed", "trip_id", id.String())
+	}
+	if u.publisher != nil {
+		// После коммита отключение клиента не отменяет попытку публикации.
+		if err := u.publisher.PublishTripCompleted(context.WithoutCancel(ctx), finished); err != nil && u.logger != nil {
+			u.logger.ErrorContext(ctx, "ошибка публикации trip.completed", "trip_id", id.String(), "error", err)
+		}
 	}
 	return finished, nil
 }

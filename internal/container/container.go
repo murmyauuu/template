@@ -26,6 +26,7 @@ import (
 	tripget "github.com/murmyauuu/template/internal/http/trip/get"
 	positioncreate "github.com/murmyauuu/template/internal/http/trip/position/create"
 	positionlist "github.com/murmyauuu/template/internal/http/trip/position/list"
+	"github.com/murmyauuu/template/internal/infra/kafka"
 	"github.com/murmyauuu/template/internal/infra/postgres"
 	"github.com/murmyauuu/template/internal/infra/postgres/transaction"
 	"github.com/murmyauuu/template/internal/infra/telemetry"
@@ -111,7 +112,6 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
 	getUC := ucget.New(repo)
-	finishUC := ucfinish.New(repo, tx, history, metrics, logger)
 	positionCreateUC := ucpositioncreate.New(repo, tx, metrics)
 	positionListUC := ucpositionlist.New(repo)
 
@@ -122,11 +122,25 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		_ = shutdown(ctx)
 		return nil, fmt.Errorf("build Push gateway: %w", err)
 	}
+	var publisher ucfinish.CompletedPublisher
+	closeProducer := func() {}
+	if len(cfg.Kafka.Brokers) != 0 {
+		producer, err := kafka.NewProducer(cfg.Kafka.Brokers, cfg.Kafka.EventsTopic, meter)
+		if err != nil {
+			gateway.Close()
+			pool.Close()
+			_ = shutdown(ctx)
+			return nil, fmt.Errorf("build Kafka producer: %w", err)
+		}
+		publisher, closeProducer = producer, producer.Close
+	}
+	finishUC := ucfinish.New(repo, tx, history, metrics, logger, publisher)
 	grpcServer, err := rpcserver.New(&rpctrip.Service{
 		Create: createUC, Get: getUC, Finish: finishUC,
 		Add: positionCreateUC, List: positionListUC, Queue: queue,
 	}, logger, meter)
 	if err != nil {
+		closeProducer()
 		gateway.Close()
 		pool.Close()
 		_ = shutdown(ctx)
@@ -195,6 +209,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		}
 		err = errors.Join(err, <-grpcStopped)
 		err = errors.Join(err, background.stop(ctx))
+		closeProducer()
 		pool.Close()
 		// Коллектор может быть недоступен: это не должно срывать остановку сервиса.
 		if telemetryErr := shutdown(ctx); telemetryErr != nil {
