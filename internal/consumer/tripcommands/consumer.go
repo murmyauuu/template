@@ -10,8 +10,11 @@ import (
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -141,7 +144,15 @@ func (c *Consumer) processPartition(ctx, work context.Context, client partitionC
 	}
 }
 
-func (c *Consumer) processRecord(ctx context.Context, client partitionClient, record *kgo.Record) error {
+func (c *Consumer) processRecord(ctx context.Context, client partitionClient, record *kgo.Record) (err error) {
+	ctx, span := startConsumeSpan(ctx, otel.Tracer("trip-service/kafka"), record)
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "ошибка обработки команды")
+		}
+		span.End()
+	}()
 	result, err := c.handle(ctx, record)
 	if err != nil {
 		return err
@@ -179,5 +190,6 @@ func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, reason st
 	}
 	c.logger.ErrorContext(ctx, "команда отправлена в DLQ", "topic", record.Topic, "partition", record.Partition,
 		"offset", record.Offset, "dlq_topic", c.dlqTopic, "reason", reason, "error", cause)
+	trace.SpanFromContext(ctx).AddEvent("команда отправлена в DLQ", trace.WithAttributes(attribute.String("dlq.reason", reason)))
 	return "dlq", nil
 }

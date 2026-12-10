@@ -359,6 +359,22 @@ go test -tags integration ./internal/consumer/tripcommands -run '^TestKafkaComma
 Для `TestKafkaDLQThenCreatesTrip` задайте имена двух отдельных пустых топиков
 в `TRIPGO_TEST_KAFKA_DLQ_INPUT_TOPIC` и `TRIPGO_TEST_KAFKA_DLQ_TOPIC`.
 
+### Сквозная трассировка
+
+Входящий gRPC читает W3C TraceContext из метаданных. Исходящий вызов Push Service
+передаёт его в метаданных, а producer окончания поездки — в заголовках Kafka.
+Consumer команд извлекает `traceparent` и `tracestate` из записи. Его спан
+`consume <топик>` продолжает трассу отправителя, а запросы PostgreSQL становятся
+дочерними спанами. Без валидного заголовка обработка начинает новую трассу.
+
+Для `TestKafkaTraceAcrossGRPCAndPostgres` задайте `TRIPGO_TEST_KAFKA_TRACE_TOPIC`
+с именем отдельного пустого топика команд, `TRIPGO_TEST_KAFKA_BROKERS` и
+`DATABASE_URL`. Для экспорта в Jaeger укажите полный OTLP/HTTP URL трассировки
+в `TRIPGO_TEST_JAEGER_OTLP`, включая `/v1/traces`. Тестовый gRPC-отправитель
+публикует команду, а consumer создаёт поездку в PostgreSQL. `TRACE_ID` из
+вывода теста позволяет найти цепочку gRPC → publish → consume → PostgreSQL
+в Jaeger.
+
 ### gRPC
 
 Сервис `tripgo.trip.v1.TripService` предоставляет `CreateTrip`, `GetTrip`,
