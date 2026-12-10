@@ -73,6 +73,11 @@ func (r *Repository) SavePosition(ctx context.Context, value domaintrip.Position
 // ListPositions возвращает весь маршрут поездки в порядке записи точек.
 // Отсутствующая поездка отличается от поездки без координат.
 func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]domaintrip.Position, error) {
+	return r.ListPositionsFiltered(ctx, tripID, domaintrip.PositionFilter{})
+}
+
+// ListPositionsFiltered возвращает точки с включительными границами времени.
+func (r *Repository) ListPositionsFiltered(ctx context.Context, tripID uuid.UUID, filter domaintrip.PositionFilter) ([]domaintrip.Position, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 	exec := transaction.ExecutorFromContext(ctx, r.pool)
@@ -85,11 +90,7 @@ func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]dom
 		return nil, domaintrip.ErrTripNotFound
 	}
 
-	query, args, err := sq.Select("id", "trip_id", "latitude", "longitude", "recorded_at").
-		From("trip_positions").
-		Where(sq.Eq{"trip_id": tripID}).
-		OrderBy("recorded_at ASC", "id ASC").
-		PlaceholderFormat(sq.Dollar).ToSql()
+	query, args, err := listPositionsQuery(tripID, filter)
 	if err != nil {
 		return nil, fmt.Errorf("build list positions query: %w", err)
 	}
@@ -116,4 +117,27 @@ func (r *Repository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]dom
 		return nil, fmt.Errorf("iterate positions: %w", err)
 	}
 	return result, nil
+}
+
+func listPositionsQuery(tripID uuid.UUID, filter domaintrip.PositionFilter) (string, []any, error) {
+	query := sq.Select("id", "trip_id", "latitude", "longitude", "recorded_at").
+		From("trip_positions").
+		Where(sq.Eq{"trip_id": tripID}).
+		OrderBy("recorded_at ASC", "id ASC")
+	if filter.From != nil {
+		// PostgreSQL хранит микросекунды. Округление нижней границы вверх
+		// исключает точки, которые были записаны раньше запрошенного времени.
+		from := filter.From.Truncate(time.Microsecond)
+		if from.Before(*filter.From) {
+			from = from.Add(time.Microsecond)
+		}
+		query = query.Where(sq.GtOrEq{"recorded_at": from})
+	}
+	if filter.To != nil {
+		query = query.Where(sq.LtOrEq{"recorded_at": *filter.To})
+	}
+	if filter.Limit > 0 {
+		query = query.Suffix("LIMIT ?", filter.Limit)
+	}
+	return query.PlaceholderFormat(sq.Dollar).ToSql()
 }

@@ -23,8 +23,8 @@ func TestListPositionsSuccess(t *testing.T) {
 		{Id: 2, TripId: tripID, Coordinates: domaintrip.Coordinates{Latitude: 3, Longitude: 4}},
 	}
 
-	repo.EXPECT().ListPositions(gomock.Any(), tripID).Return(positions, nil)
-	got, err := uc.Execute(context.Background(), tripID)
+	repo.EXPECT().ListPositionsFiltered(gomock.Any(), tripID, domaintrip.PositionFilter{}).Return(positions, nil)
+	got, err := uc.Execute(context.Background(), list.Input{TripId: tripID})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -40,8 +40,8 @@ func TestListPositionsEmptyRoute(t *testing.T) {
 	uc := list.New(repo)
 	tripID := uuid.New()
 
-	repo.EXPECT().ListPositions(gomock.Any(), tripID).Return([]domaintrip.Position{}, nil)
-	got, err := uc.Execute(context.Background(), tripID)
+	repo.EXPECT().ListPositionsFiltered(gomock.Any(), tripID, domaintrip.PositionFilter{}).Return([]domaintrip.Position{}, nil)
+	got, err := uc.Execute(context.Background(), list.Input{TripId: tripID})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -57,8 +57,8 @@ func TestListPositionsNotFound(t *testing.T) {
 	uc := list.New(repo)
 	tripID := uuid.New()
 
-	repo.EXPECT().ListPositions(gomock.Any(), tripID).Return(nil, domaintrip.ErrTripNotFound)
-	_, err := uc.Execute(context.Background(), tripID)
+	repo.EXPECT().ListPositionsFiltered(gomock.Any(), tripID, domaintrip.PositionFilter{}).Return(nil, domaintrip.ErrTripNotFound)
+	_, err := uc.Execute(context.Background(), list.Input{TripId: tripID})
 	if !errors.Is(err, domaintrip.ErrTripNotFound) {
 		t.Fatalf("err = %v, want ErrTripNotFound", err)
 	}

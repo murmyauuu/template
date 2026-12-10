@@ -10,7 +10,12 @@ import (
 )
 
 type tripRepository interface {
-	ListPositions(ctx context.Context, tripID uuid.UUID) ([]domaintrip.Position, error)
+	ListPositionsFiltered(ctx context.Context, tripID uuid.UUID, filter domaintrip.PositionFilter) ([]domaintrip.Position, error)
+}
+
+type Input struct {
+	TripId uuid.UUID
+	Filter domaintrip.PositionFilter
 }
 
 type Output struct {

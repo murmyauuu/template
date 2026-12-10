@@ -181,6 +181,40 @@ func TestRepositoryGetNotFound(t *testing.T) {
 	}
 }
 
+func TestRepositoryTripLastPositionAt(t *testing.T) {
+	pool := openTestPool(t)
+	repo := NewRepository(pool, 5*time.Second)
+	created := newActiveTrip(t, pool, repo)
+	if created.LastPositionAt != nil {
+		t.Fatalf("created LastPositionAt = %v, want nil", created.LastPositionAt)
+	}
+
+	recordedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	savePosition(t, pool, repo, created.Id, recordedAt)
+	savePosition(t, pool, repo, created.Id, recordedAt.Add(-time.Minute))
+
+	ctx := context.Background()
+	got, err := repo.Get(ctx, created.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastPositionAt == nil || *got.LastPositionAt != recordedAt {
+		t.Fatalf("fetched LastPositionAt = %v, want %v", got.LastPositionAt, recordedAt)
+	}
+
+	// Завершение получает актуальное время из БД даже для ранее загруженной поездки.
+	if err := created.Finish(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := repo.SaveFinish(ctx, created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finished.LastPositionAt == nil || *finished.LastPositionAt != recordedAt {
+		t.Fatalf("finished LastPositionAt = %v, want %v", finished.LastPositionAt, recordedAt)
+	}
+}
+
 func newActiveTrip(t *testing.T, pool *pgxpool.Pool, repo *Repository) domaintrip.Trip {
 	return newTripStartedAt(t, pool, repo, time.Now())
 }

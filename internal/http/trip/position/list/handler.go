@@ -12,7 +12,7 @@ import (
 )
 
 type usecase interface {
-	Execute(ctx context.Context, tripID api.TripId) (uc.Output, error)
+	Execute(ctx context.Context, input uc.Input) (uc.Output, error)
 }
 
 type Handler struct {
@@ -21,7 +21,7 @@ type Handler struct {
 }
 
 func (h *Handler) ListTripPositions(w http.ResponseWriter, r *http.Request, tripID api.TripId) {
-	out, err := h.Usecase.Execute(r.Context(), tripID)
+	out, err := h.Usecase.Execute(r.Context(), uc.Input{TripId: tripID})
 	if err != nil {
 		status, body := domainerror.Problem(err)
 		body.Instance = &r.URL.Path
