@@ -5,7 +5,7 @@
 Push Service вызывается по gRPC или HTTP в зависимости от конфигурации.
 Завершение поездки публикует событие в Kafka при настроенном брокере.
 Consumer создаёт поездки по командам Kafka и отправляет необработанные команды в DLQ.
-Поток координат ещё не реализован.
+Клиенты gRPC могут подписаться на новые координаты активной поездки.
 
 ## Состояние
 
@@ -225,7 +225,7 @@ flowchart LR
 Go-пакет опубликованного `push.proto` переопределяется опциями `Mpush/v1/push.proto`
 для обоих плагинов, сам контракт не меняется.
 Собственный `trip_service.proto` содержит пять unary-методов и server-streaming
-`WatchTripPositions`; наличие generated-кода не означает реализацию сервера.
+`WatchTripPositions`.
 
 ```sh
 make generate
@@ -378,7 +378,7 @@ Consumer команд извлекает `traceparent` и `tracestate` из за
 ### gRPC
 
 Сервис `tripgo.trip.v1.TripService` предоставляет `CreateTrip`, `GetTrip`,
-`FinishTrip`, `AddPosition` и `ListPositions`. Для `ListPositions` доступны
+`FinishTrip`, `AddPosition`, `ListPositions` и `WatchTripPositions`. Для `ListPositions` доступны
 включительные границы `from` и `to` и параметр `limit`.
 `CreateTrip` по gRPC принимает поля protobuf-запроса. HTTP-заголовок
 `Idempotency-Key` относится к HTTP API.
@@ -390,6 +390,21 @@ grpcurl -plaintext localhost:9091 list
 grpcurl -plaintext -d '{"service":"tripgo.trip.v1.TripService"}' localhost:9091 grpc.health.v1.Health/Check
 ```
 
+`WatchTripPositions` принимает `trip_id` активной поездки. Каждый подписчик
+получает новые координаты после сохранения через HTTP или gRPC. Историю
+координат можно получить через `ListPositions`. Подписка действует в пределах
+экземпляра сервиса, который сохранил координату. У каждого потока буфер из
+16 координат. При переполнении сервер прекращает рассылку для подписчика
+и завершает его RPC с `RESOURCE_EXHAUSTED`. При заполненном окне HTTP/2
+клиент увидит этот статус после чтения данных, уже переданных gRPC.
+При успешном `FinishTrip` сервер даёт до двух секунд на отправку очереди
+и закрывает поток. Остановка сервиса закрывает потоки, а отмена запроса
+снимает подписку.
+
+```sh
+grpcurl -plaintext -d '{"trip_id":"<UUID активной поездки>"}' localhost:9091 tripgo.trip.v1.TripService/WatchTripPositions
+```
+
 Для RPC пишутся логи и серверные спаны. Гистограмма `rpc.server.duration`
 измеряется в секундах с атрибутами `rpc.method` и `rpc.grpc.status_code`.
 
@@ -399,6 +414,7 @@ grpcurl -plaintext -d '{"service":"tripgo.trip.v1.TripService"}' localhost:9091 
 | Поездка отсутствует | `NOT_FOUND` |
 | Поездка завершена | `FAILED_PRECONDITION` |
 | У водителя есть активная поездка | `ALREADY_EXISTS` |
+| Буфер подписчика переполнен | `RESOURCE_EXHAUSTED` |
 | Внутренняя ошибка | `INTERNAL` |
 
 ### HTTP

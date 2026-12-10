@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -95,7 +96,9 @@ func TestTripTransports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	assertDiscovery(t, ctx, conn)
-	checkTripLifecycle(t, ctx, tripv1.NewTripServiceClient(conn), "http://"+httpListener.Addr().String(), driverID)
+	client := tripv1.NewTripServiceClient(conn)
+	checkTripLifecycle(t, ctx, client, "http://"+httpListener.Addr().String(), driverID)
+	checkWatchShutdown(t, ctx, client, driverID, stop)
 }
 
 func testListener(t *testing.T) net.Listener {
@@ -151,11 +154,17 @@ func checkTripLifecycle(t *testing.T, ctx context.Context, client tripv1.TripSer
 	_, err = client.CreateTrip(ctx, create)
 	assertCode(t, err, codes.AlreadyExists)
 	id := value.GetId()
+	watchers := []tripv1.TripService_WatchTripPositionsClient{
+		subscribeTrip(t, ctx, client, id),
+		subscribeTrip(t, ctx, client, id),
+	}
 	at := timestamppb.New(time.Now().UTC().Truncate(time.Microsecond))
 	pos, err := client.AddPosition(ctx, &tripv1.AddPositionRequest{TripId: id, Coordinates: point, RecordedAt: at})
 	if err != nil || pos.GetTripId() != id || !pos.GetRecordedAt().AsTime().Equal(at.AsTime()) {
 		t.Fatalf("AddPosition = %v, ошибка = %v", pos, err)
 	}
+	checkWatchedPosition(t, watchers, id, pos.GetId())
+	httpPositionID := saveHTTPPosition(t, ctx, httpAddr, id, at.AsTime().Add(-time.Second))
 	positions, err := client.ListPositions(ctx, &tripv1.ListPositionsRequest{TripId: id, From: at, To: at, Limit: 1})
 	if err != nil || len(positions.GetPositions()) != 1 || positions.GetPositions()[0].GetId() != pos.GetId() {
 		t.Fatalf("ListPositions = %v, ошибка = %v", positions, err)
@@ -172,6 +181,12 @@ func checkTripLifecycle(t *testing.T, ctx context.Context, client tripv1.TripSer
 		finished.GetFinishedAt() == nil || !finished.GetLastPositionAt().AsTime().Equal(at.AsTime()) {
 		t.Fatalf("FinishTrip = %v, ошибка = %v", finished, err)
 	}
+	checkWatchedPosition(t, watchers, id, httpPositionID)
+	for _, stream := range watchers {
+		if _, err := stream.Recv(); err != io.EOF {
+			t.Fatalf("поток после FinishTrip: %v", err)
+		}
+	}
 	_, err = client.AddPosition(ctx, &tripv1.AddPositionRequest{TripId: id, Coordinates: point, RecordedAt: at})
 	assertCode(t, err, codes.FailedPrecondition)
 	_, err = client.FinishTrip(ctx, &tripv1.FinishTripRequest{TripId: id})
@@ -184,6 +199,73 @@ func checkTripLifecycle(t *testing.T, ctx context.Context, client tripv1.TripSer
 	assertCode(t, err, codes.NotFound)
 	_, err = client.ListPositions(ctx, &tripv1.ListPositionsRequest{TripId: missing})
 	assertCode(t, err, codes.NotFound)
+}
+
+func subscribeTrip(t *testing.T, ctx context.Context, client tripv1.TripServiceClient, id string) tripv1.TripService_WatchTripPositionsClient {
+	t.Helper()
+	stream, err := client.WatchTripPositions(ctx, &tripv1.WatchTripPositionsRequest{TripId: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Header(); err != nil {
+		t.Fatalf("открытие подписки: %v", err)
+	}
+	return stream
+}
+
+func checkWatchedPosition(t *testing.T, streams []tripv1.TripService_WatchTripPositionsClient, tripID string, positionID int64) {
+	t.Helper()
+	for _, stream := range streams {
+		got, err := stream.Recv()
+		if err != nil || got.GetTripId() != tripID || got.GetId() != positionID {
+			t.Fatalf("подписчик получил %v, ожидалась позиция %d, ошибка %v", got, positionID, err)
+		}
+	}
+}
+
+func saveHTTPPosition(t *testing.T, ctx context.Context, addr, id string, at time.Time) int64 {
+	t.Helper()
+	body, err := json.Marshal(api.PositionData{
+		Coordinates: api.Coordinates{Latitude: 58, Longitude: 39},
+		RecordedAt:  at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, addr+"/api/v1/trips/"+id+"/positions", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var value struct{ Id int64 }
+	if err := json.NewDecoder(resp.Body).Decode(&value); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusCreated || value.Id == 0 {
+		t.Fatalf("POST positions: HTTP %d, позиция %d", resp.StatusCode, value.Id)
+	}
+	return value.Id
+}
+
+func checkWatchShutdown(t *testing.T, ctx context.Context, client tripv1.TripServiceClient, driverID string, stop context.CancelFunc) {
+	t.Helper()
+	point := &tripv1.Coordinates{Latitude: 55, Longitude: 37}
+	value, err := client.CreateTrip(ctx, &tripv1.CreateTripRequest{
+		UserId: uuid.NewString(), DriverId: driverID, StartPoint: point, EndPoint: point, Price: 125,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := subscribeTrip(t, ctx, client, value.GetId())
+	stop()
+	if _, err := stream.Recv(); err != io.EOF {
+		t.Fatalf("поток при остановке сервиса: %v", err)
+	}
 }
 
 func assertCode(t *testing.T, err error, code codes.Code) {

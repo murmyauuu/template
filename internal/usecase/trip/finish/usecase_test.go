@@ -22,6 +22,14 @@ func (f publisherFunc) PublishTripCompleted(ctx context.Context, value tripdomai
 	return f(ctx, value)
 }
 
+type positionFeedFunc func(uuid.UUID)
+
+func (positionFeedFunc) AcquireUpdate(context.Context, uuid.UUID) (func(), error) {
+	return func() {}, nil
+}
+
+func (f positionFeedFunc) Finish(id uuid.UUID) { f(id) }
+
 func TestFinishPublishesAfterCommitAndReturnsSuccessOnPublishError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -36,7 +44,7 @@ func TestFinishPublishesAfterCommitAndReturnsSuccessOnPublishError(t *testing.T)
 	id := uuid.New()
 	requestCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var committed, published bool
+	var committed, notified, published bool
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	publisher := publisherFunc(func(ctx context.Context, value tripdomain.Trip) error {
@@ -47,9 +55,17 @@ func TestFinishPublishesAfterCommitAndReturnsSuccessOnPublishError(t *testing.T)
 		if !committed || value.Id != id || value.Status != tripdomain.StatusCompleted || value.FinishedAt == nil {
 			t.Fatalf("публикация до коммита или некорректная поездка: %v", value)
 		}
+		if !notified {
+			t.Fatal("подписки открыты на момент публикации события")
+		}
 		return errors.New("broker unavailable")
 	})
-	uc := finish.New(repo, tx, history, metrics, logger, publisher)
+	uc := finish.New(repo, tx, history, metrics, logger, publisher, positionFeedFunc(func(tripID uuid.UUID) {
+		if !committed || tripID != id {
+			t.Fatalf("закрытие подписок до коммита или для другой поездки: %s", tripID)
+		}
+		notified = true
+	}))
 
 	active := tripdomain.Trip{Id: id, Status: tripdomain.StatusActive, StartedAt: time.Now()}
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
@@ -88,7 +104,7 @@ func TestFinishAlreadyCompleted(t *testing.T) {
 	history := NewMockhistoryRepository(ctrl)
 	metrics := NewMocktripMetrics(ctrl)
 
-	uc := finish.New(repo, tx, history, metrics, nil, nil)
+	uc := finish.New(repo, tx, history, metrics, nil, nil, nil)
 
 	id := uuid.New()
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
@@ -110,7 +126,7 @@ func TestFinishNotFound(t *testing.T) {
 	tx := NewMocktxManager(ctrl)
 	history := NewMockhistoryRepository(ctrl)
 
-	uc := finish.New(repo, tx, history, nil, nil, nil)
+	uc := finish.New(repo, tx, history, nil, nil, nil, nil)
 
 	id := uuid.New()
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
@@ -138,6 +154,8 @@ func TestFinishNoEventWhenTransactionFails(t *testing.T) {
 	uc := finish.New(repo, tx, history, metrics, logger, publisherFunc(func(context.Context, tripdomain.Trip) error {
 		t.Fatal("публикация после ошибки транзакции")
 		return nil
+	}), positionFeedFunc(func(uuid.UUID) {
+		t.Fatal("закрытие подписок после ошибки транзакции")
 	}))
 
 	id := uuid.New()

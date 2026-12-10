@@ -13,6 +13,14 @@ import (
 	"github.com/murmyauuu/template/internal/usecase/trip/position/create"
 )
 
+type positionFeedFunc func(domaintrip.Position)
+
+func (positionFeedFunc) AcquireUpdate(context.Context, uuid.UUID) (func(), error) {
+	return func() {}, nil
+}
+
+func (f positionFeedFunc) Publish(position domaintrip.Position) { f(position) }
+
 func TestCreatePositionSuccess(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -21,7 +29,6 @@ func TestCreatePositionSuccess(t *testing.T) {
 	metrics := NewMockpositionMetrics(ctrl)
 	metrics.EXPECT().PositionSaved(gomock.Any())
 
-	uc := create.New(repo, tx, metrics)
 	tripID := uuid.New()
 	recordedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	in := create.Input{
@@ -30,9 +37,18 @@ func TestCreatePositionSuccess(t *testing.T) {
 		RecordedAt:  recordedAt,
 	}
 	saved := domaintrip.Position{Id: 42, TripId: tripID, Coordinates: in.Coordinates, RecordedAt: recordedAt}
+	var committed, notified bool
+	uc := create.New(repo, tx, metrics, positionFeedFunc(func(position domaintrip.Position) {
+		if !committed || position != saved {
+			t.Fatalf("уведомление до коммита или с другой координатой: %+v", position)
+		}
+		notified = true
+	}))
 
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
-		return fn(ctx)
+		err := fn(ctx)
+		committed = err == nil
+		return err
 	})
 	repo.EXPECT().SavePosition(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, value domaintrip.Position) (domaintrip.Position, error) {
 		if value.TripId != tripID || value.RecordedAt != recordedAt {
@@ -49,6 +65,9 @@ func TestCreatePositionSuccess(t *testing.T) {
 	if got.Position.Id != saved.Id || got.Position.TripId != tripID {
 		t.Fatalf("output = %+v", got)
 	}
+	if !notified {
+		t.Fatal("координата не передана подписчикам")
+	}
 }
 
 func TestCreatePositionValidationError(t *testing.T) {
@@ -57,7 +76,7 @@ func TestCreatePositionValidationError(t *testing.T) {
 	repo := NewMocktripRepository(ctrl)
 	tx := NewMocktxManager(ctrl)
 	metrics := NewMockpositionMetrics(ctrl) // без EXPECT: вызов метрики провалит тест
-	uc := create.New(repo, tx, metrics)
+	uc := create.New(repo, tx, metrics, nil)
 
 	_, err := uc.Execute(context.Background(), create.Input{
 		TripId:      uuid.New(),
@@ -76,7 +95,7 @@ func TestCreatePositionRepositoryError(t *testing.T) {
 	repo := NewMocktripRepository(ctrl)
 	tx := NewMocktxManager(ctrl)
 	metrics := NewMockpositionMetrics(ctrl) // без EXPECT
-	uc := create.New(repo, tx, metrics)
+	uc := create.New(repo, tx, metrics, nil)
 
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
 		return fn(ctx)
@@ -99,7 +118,9 @@ func TestCreatePositionNoMetricWhenTransactionFails(t *testing.T) {
 	repo := NewMocktripRepository(ctrl)
 	tx := NewMocktxManager(ctrl)
 	metrics := NewMockpositionMetrics(ctrl) // без EXPECT
-	uc := create.New(repo, tx, metrics)
+	uc := create.New(repo, tx, metrics, positionFeedFunc(func(domaintrip.Position) {
+		t.Fatal("уведомление после ошибки транзакции")
+	}))
 
 	tx.EXPECT().Do(gomock.Any(), gomock.Any()).Return(errors.New("commit failed"))
 

@@ -19,6 +19,7 @@ import (
 	pushgateway "github.com/murmyauuu/template/internal/gateway/push"
 	rpcserver "github.com/murmyauuu/template/internal/grpc/server"
 	rpctrip "github.com/murmyauuu/template/internal/grpc/trip"
+	"github.com/murmyauuu/template/internal/grpc/trip/watchpositions"
 	httpx "github.com/murmyauuu/template/internal/http"
 	"github.com/murmyauuu/template/internal/http/domainerror"
 	"github.com/murmyauuu/template/internal/http/middleware"
@@ -113,7 +114,8 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 
 	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
 	getUC := ucget.New(repo)
-	positionCreateUC := ucpositioncreate.New(repo, tx, metrics)
+	watch := watchpositions.New()
+	positionCreateUC := ucpositioncreate.New(repo, tx, metrics, watch)
 	positionListUC := ucpositionlist.New(repo)
 
 	queue := positions.NewQueue(cfg.Positions.QueueSize, metrics, logger)
@@ -145,10 +147,10 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 			return nil, fmt.Errorf("build Kafka consumer: %w", err)
 		}
 	}
-	finishUC := ucfinish.New(repo, tx, history, metrics, logger, publisher)
+	finishUC := ucfinish.New(repo, tx, history, metrics, logger, publisher, watch)
 	grpcServer, err := rpcserver.New(&rpctrip.Service{
 		Create: createUC, Get: getUC, Finish: finishUC,
-		Add: positionCreateUC, List: positionListUC, Queue: queue,
+		Add: positionCreateUC, List: positionListUC, Queue: queue, Watch: watch,
 	}, logger, meter)
 	if err != nil {
 		if consumer != nil {
@@ -237,6 +239,7 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	}
 
 	c := &Container{Server: srv, GRPC: grpcServer, Logger: logger, Shutdown: func(ctx context.Context) error {
+		watch.Close()
 		grpcStopped := make(chan error, 1)
 		go func() { grpcStopped <- grpcServer.Shutdown(ctx) }()
 		consumerStopped := make(chan error, 1)

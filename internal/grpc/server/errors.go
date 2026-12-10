@@ -30,7 +30,7 @@ func rpcError(ctx context.Context, method string, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 		return status.FromContextError(ctxErr).Err()
 	}
-	// Health, reflection и сгенерированный Watch возвращают коды протокола.
+	// Health, reflection и Watch возвращают коды протокола.
 	if method == tripv1.TripService_WatchTripPositions_FullMethodName ||
 		!strings.HasPrefix(method, "/"+tripv1.TripService_ServiceDesc.ServiceName+"/") {
 		if _, ok := status.FromError(err); ok {

@@ -14,7 +14,7 @@ service TripService {
   rpc AddPosition(AddPositionRequest) returns (Position);
   rpc ListPositions(ListPositionsRequest) returns (ListPositionsResponse);
 
-  // Подписка на координаты поездки; серверная реализация добавляется отдельно.
+  // Подписка на новые координаты активной поездки.
   rpc WatchTripPositions(WatchTripPositionsRequest) returns (stream Position);
 }
 

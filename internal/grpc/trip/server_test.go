@@ -19,6 +19,7 @@ import (
 	domaintrip "github.com/murmyauuu/template/internal/domain/trip"
 	tripv1 "github.com/murmyauuu/template/internal/generated/trip/v1"
 	rpcserver "github.com/murmyauuu/template/internal/grpc/server"
+	"github.com/murmyauuu/template/internal/grpc/trip/watchpositions"
 )
 
 type getStub func(context.Context, uuid.UUID) (domaintrip.Trip, error)
@@ -61,6 +62,36 @@ func TestGetTripRPC(t *testing.T) {
 		_, err := client.GetTrip(ctx, &tripv1.GetTripRequest{TripId: tc.id})
 		if status.Code(err) != tc.code {
 			t.Fatalf("код = %v, ожидался %v", status.Code(err), tc.code)
+		}
+	}
+}
+
+func TestWatchRejectsUnavailableTrips(t *testing.T) {
+	completed := uuid.New()
+	hub := watchpositions.New()
+	t.Cleanup(hub.Close)
+	client := testClient(t, &Service{Watch: hub, Get: getStub(func(_ context.Context, id uuid.UUID) (domaintrip.Trip, error) {
+		if id == completed {
+			return domaintrip.Trip{Id: id, Status: domaintrip.StatusCompleted}, nil
+		}
+		return domaintrip.Trip{}, domaintrip.ErrTripNotFound
+	})})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, test := range []struct {
+		id   string
+		code codes.Code
+	}{
+		{id: "bad", code: codes.InvalidArgument},
+		{id: uuid.NewString(), code: codes.NotFound},
+		{id: completed.String(), code: codes.FailedPrecondition},
+	} {
+		stream, err := client.WatchTripPositions(ctx, &tripv1.WatchTripPositionsRequest{TripId: test.id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Recv(); status.Code(err) != test.code {
+			t.Fatalf("код = %s, ожидался %s", status.Code(err), test.code)
 		}
 	}
 }

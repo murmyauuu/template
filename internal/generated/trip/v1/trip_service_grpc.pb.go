@@ -38,7 +38,7 @@ type TripServiceClient interface {
 	FinishTrip(ctx context.Context, in *FinishTripRequest, opts ...grpc.CallOption) (*Trip, error)
 	AddPosition(ctx context.Context, in *AddPositionRequest, opts ...grpc.CallOption) (*Position, error)
 	ListPositions(ctx context.Context, in *ListPositionsRequest, opts ...grpc.CallOption) (*ListPositionsResponse, error)
-	// Подписка на координаты поездки; серверная реализация добавляется отдельно.
+	// Подписка на новые координаты активной поездки.
 	WatchTripPositions(ctx context.Context, in *WatchTripPositionsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[Position], error)
 }
 
@@ -130,7 +130,7 @@ type TripServiceServer interface {
 	FinishTrip(context.Context, *FinishTripRequest) (*Trip, error)
 	AddPosition(context.Context, *AddPositionRequest) (*Position, error)
 	ListPositions(context.Context, *ListPositionsRequest) (*ListPositionsResponse, error)
-	// Подписка на координаты поездки; серверная реализация добавляется отдельно.
+	// Подписка на новые координаты активной поездки.
 	WatchTripPositions(*WatchTripPositionsRequest, grpc.ServerStreamingServer[Position]) error
 	mustEmbedUnimplementedTripServiceServer()
 }

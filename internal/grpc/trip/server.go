@@ -9,6 +9,7 @@ import (
 	"github.com/murmyauuu/template/internal/grpc/trip/finish"
 	"github.com/murmyauuu/template/internal/grpc/trip/get"
 	"github.com/murmyauuu/template/internal/grpc/trip/listpositions"
+	"github.com/murmyauuu/template/internal/grpc/trip/watchpositions"
 )
 
 type Service struct {
@@ -19,6 +20,7 @@ type Service struct {
 	Add    addposition.Usecase
 	List   listpositions.Usecase
 	Queue  addposition.PositionCanceller
+	Watch  *watchpositions.Hub
 }
 
 func (s *Service) CreateTrip(ctx context.Context, req *tripv1.CreateTripRequest) (*tripv1.Trip, error) {
@@ -39,4 +41,8 @@ func (s *Service) AddPosition(ctx context.Context, req *tripv1.AddPositionReques
 
 func (s *Service) ListPositions(ctx context.Context, req *tripv1.ListPositionsRequest) (*tripv1.ListPositionsResponse, error) {
 	return listpositions.Handle(ctx, s.List, req)
+}
+
+func (s *Service) WatchTripPositions(req *tripv1.WatchTripPositionsRequest, stream tripv1.TripService_WatchTripPositionsServer) error {
+	return s.Watch.Handle(req, stream, s.Get)
 }
