@@ -324,11 +324,21 @@ make migrate-status
 При потере подтверждения доставка остаётся неизвестной. Повторный запрос
 завершения получает ошибку «поездка уже завершена» и событие не отправляет.
 
+Интеграционный тест `TestKafkaFinishPublishesEvent` завершает поездку через HTTP
+и читает событие из Kafka. Задайте `DATABASE_URL`, `TRIPGO_TEST_KAFKA_BROKERS` и
+`TRIPGO_TEST_KAFKA_EVENTS_TOPIC` с именем отдельного пустого топика. На брокере
+также нужны топики с тем же именем и суффиксами `.commands` и `.commands.dlq`.
+
+```sh
+go test -tags integration ./cmd/trip-service -run '^TestKafkaFinishPublishesEvent$' -v
+```
+
 ### Команды создания поездки
 
 При заданном `BROKER_BROKERS` consumer читает `TRIP_COMMANDS_TOPIC` (по
 умолчанию `trip.commands.v1`) в группе `CONSUMER_GROUP` (`trip-service`).
-Ключ записи — `driver_id`, тело — JSON по контракту команды. Вставка
+Ключ записи — `driver_id`, тело — JSON по контракту команды, заголовок —
+`content-type: application/json`. Вставка
 `command_id` в `processed_commands` и создание поездки выполняются в одной
 транзакции. При повторном `command_id` новая поездка не создаётся.
 
@@ -336,8 +346,9 @@ make migrate-status
 дубля или подтверждённой отправки в `TRIP_COMMANDS_DLQ_TOPIC`
 (`trip.commands.v1.dlq`). Consumer берёт до четырёх записей за чтение,
 обрабатывает разные партиции параллельно, а записи одной партиции последовательно.
-Запись в DLQ сохраняет исходные ключ, тело и заголовки. Дополнительные заголовки
-содержат причину, ошибку, исходные топик, партицию, offset и время отправки.
+Запись в DLQ сохраняет исходные ключ, тело и заголовки. Дополнительные заголовки —
+`dlq.reason`, `dlq.error`, `dlq.original_topic`, `dlq.original_partition`,
+`dlq.original_offset` и `dlq.occurred_at`.
 После успешной отправки в DLQ consumer пишет лог уровня `ERROR` и продолжает
 обработку партиции. Если брокер не подтвердил отправку или коммит offset,
 партиция приостанавливается до переназначения или перезапуска.
@@ -358,6 +369,23 @@ go test -tags integration ./internal/consumer/tripcommands -run '^TestKafkaComma
 
 Для `TestKafkaDLQThenCreatesTrip` задайте имена двух отдельных пустых топиков
 в `TRIPGO_TEST_KAFKA_DLQ_INPUT_TOPIC` и `TRIPGO_TEST_KAFKA_DLQ_TOPIC`.
+
+#### Проверка в Redpanda Console
+
+1. Откройте Redpanda Console по адресу из `tripgoctl connect` и перейдите к
+   `trip.commands.v1`. Опубликуйте [пример команды](contracts/events/README.md)
+   с новыми `command_id` и `driver_id`. В ключ записи положите тот же
+   `driver_id` и задайте `content-type: application/json`.
+2. Отправьте ту же запись ещё раз. В PostgreSQL обе доставки соответствуют
+   одной строке в `processed_commands` и одной поездке.
+3. С тем же ключом и заголовком отправьте текст `{broken`. Откройте запись
+   в `trip.commands.v1.dlq` и разверните её тело и заголовки.
+4. Отправьте следующую корректную команду с новыми `command_id` и `driver_id`.
+   Проверьте появление поездки и нулевой лаг группы.
+
+```sh
+rpk group describe trip-service --brokers "$BROKER_BROKERS"
+```
 
 ### Сквозная трассировка
 

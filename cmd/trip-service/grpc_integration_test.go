@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,24 @@ import (
 )
 
 func TestTripTransports(t *testing.T) {
+	server := startTripTest(t, config.Kafka{})
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	assertDiscovery(t, ctx, server.conn)
+	client := tripv1.NewTripServiceClient(server.conn)
+	checkTripLifecycle(t, ctx, client, server.httpAddr, server.driverID)
+	checkWatchShutdown(t, ctx, client, server.driverID, server.stop)
+}
+
+type tripTestServer struct {
+	conn     *grpc.ClientConn
+	httpAddr string
+	driverID string
+	stop     context.CancelFunc
+}
+
+func startTripTest(t *testing.T, kafka config.Kafka) tripTestServer {
+	t.Helper()
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("DATABASE_URL not set")
@@ -55,7 +74,7 @@ func TestTripTransports(t *testing.T) {
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer collector.Close()
+	t.Cleanup(collector.Close)
 	cfg := config.Config{
 		Database: config.Database{
 			URL: databaseURL, MaxConns: 4, ConnectTimeout: 5 * time.Second, QueryTimeout: 5 * time.Second,
@@ -67,12 +86,13 @@ func TestTripTransports(t *testing.T) {
 		Telemetry: config.Telemetry{
 			ServiceName: "trip-service-test", Endpoint: collector.URL, Protocol: "http/protobuf", Sampler: "always_on",
 		},
+		Kafka:           kafka,
 		ShutdownTimeout: 5 * time.Second, IdempotencyTTL: time.Hour, LogLevel: slog.LevelError,
 	}
 	runCtx, stop := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
 	go func() { stopped <- serve(runCtx, cfg, httpListener, grpcListener) }()
-	defer func() {
+	t.Cleanup(func() {
 		stop()
 		select {
 		case err := <-stopped:
@@ -82,23 +102,18 @@ func TestTripTransports(t *testing.T) {
 		case <-time.After(7 * time.Second):
 			t.Error("серверы не завершились")
 		}
-	}()
+	})
 
 	conn, err := grpc.NewClient("passthrough:///"+grpcListener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if err := conn.Close(); err != nil {
 			t.Error(err)
 		}
-	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	assertDiscovery(t, ctx, conn)
-	client := tripv1.NewTripServiceClient(conn)
-	checkTripLifecycle(t, ctx, client, "http://"+httpListener.Addr().String(), driverID)
-	checkWatchShutdown(t, ctx, client, driverID, stop)
+	})
+	return tripTestServer{conn: conn, httpAddr: "http://" + httpListener.Addr().String(), driverID: driverID, stop: stop}
 }
 
 func testListener(t *testing.T) net.Listener {
@@ -146,7 +161,10 @@ func assertDiscovery(t *testing.T, ctx context.Context, conn *grpc.ClientConn) {
 func checkTripLifecycle(t *testing.T, ctx context.Context, client tripv1.TripServiceClient, httpAddr, driverID string) {
 	t.Helper()
 	point := &tripv1.Coordinates{Latitude: 55, Longitude: 37}
-	create := &tripv1.CreateTripRequest{UserId: uuid.NewString(), DriverId: driverID, StartPoint: point, EndPoint: point, Price: 125}
+	create := &tripv1.CreateTripRequest{
+		UserId: uuid.NewString(), DriverId: driverID, Price: 125,
+		StartPoint: point, EndPoint: &tripv1.Coordinates{Latitude: 58, Longitude: 39},
+	}
 	value, err := client.CreateTrip(ctx, create)
 	if err != nil || value.GetStatus() != tripv1.TripStatus_TRIP_STATUS_ACTIVE || value.GetPrice() != 125 || value.GetLastPositionAt() != nil {
 		t.Fatalf("CreateTrip = %v, ошибка = %v", value, err)
@@ -175,13 +193,14 @@ func checkTripLifecycle(t *testing.T, ctx context.Context, client tripv1.TripSer
 	if err != nil || fetched.GetId() != id || !fetched.GetLastPositionAt().AsTime().Equal(at.AsTime()) {
 		t.Fatalf("GetTrip = %v, ошибка = %v", fetched, err)
 	}
-	assertHTTPPositionTime(t, ctx, httpAddr, id, at.AsTime())
+	assertHTTPTripMatches(t, ctx, httpAddr, fetched)
 	finished, err := client.FinishTrip(ctx, &tripv1.FinishTripRequest{TripId: id})
 	if err != nil || finished.GetStatus() != tripv1.TripStatus_TRIP_STATUS_COMPLETED ||
 		finished.GetFinishedAt() == nil || !finished.GetLastPositionAt().AsTime().Equal(at.AsTime()) {
 		t.Fatalf("FinishTrip = %v, ошибка = %v", finished, err)
 	}
 	checkWatchedPosition(t, watchers, id, httpPositionID)
+	assertHTTPTripMatches(t, ctx, httpAddr, finished)
 	for _, stream := range watchers {
 		if _, err := stream.Recv(); err != io.EOF {
 			t.Fatalf("поток после FinishTrip: %v", err)
@@ -275,9 +294,45 @@ func assertCode(t *testing.T, err error, code codes.Code) {
 	}
 }
 
-func assertHTTPPositionTime(t *testing.T, ctx context.Context, addr, id string, at time.Time) {
+func assertHTTPTripMatches(t *testing.T, ctx context.Context, addr string, rpc *tripv1.Trip) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+"/api/v1/trips/"+id, nil)
+	got := readHTTPTrip(t, ctx, http.MethodGet, addr+"/api/v1/trips/"+rpc.GetId())
+	want := api.Trip{
+		Id: uuid.MustParse(rpc.GetId()), DriverId: uuid.MustParse(rpc.GetDriverId()), UserId: uuid.MustParse(rpc.GetUserId()),
+		StartPoint: api.Coordinates{Latitude: rpc.GetStartPoint().GetLatitude(), Longitude: rpc.GetStartPoint().GetLongitude()},
+		EndPoint:   api.Coordinates{Latitude: rpc.GetEndPoint().GetLatitude(), Longitude: rpc.GetEndPoint().GetLongitude()},
+		Status:     api.TripStatus(strings.ToLower(strings.TrimPrefix(rpc.GetStatus().String(), "TRIP_STATUS_"))),
+		Price:      rpc.GetPrice(), StartedAt: rpc.GetStartedAt().AsTime(),
+		FinishedAt: timePointer(rpc.GetFinishedAt()), LastPositionAt: timePointer(rpc.GetLastPositionAt()),
+	}
+	if !got.StartedAt.Equal(want.StartedAt) || !sameOptionalTime(got.FinishedAt, want.FinishedAt) ||
+		!sameOptionalTime(got.LastPositionAt, want.LastPositionAt) {
+		t.Fatalf("времена поездки различаются: HTTP = %+v, gRPC = %v", got, rpc)
+	}
+	got.StartedAt, got.FinishedAt, got.LastPositionAt = want.StartedAt, want.FinishedAt, want.LastPositionAt
+	if got != want {
+		t.Fatalf("поездки различаются: HTTP = %+v, gRPC = %v", got, rpc)
+	}
+}
+
+func sameOptionalTime(first, second *time.Time) bool {
+	if first == nil || second == nil {
+		return first == nil && second == nil
+	}
+	return first.Equal(*second)
+}
+
+func timePointer(ts *timestamppb.Timestamp) *time.Time {
+	if ts == nil {
+		return nil
+	}
+	value := ts.AsTime()
+	return &value
+}
+
+func readHTTPTrip(t *testing.T, ctx context.Context, method, url string) api.Trip {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,11 +341,12 @@ func assertHTTPPositionTime(t *testing.T, ctx context.Context, addr, id string, 
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("%s %s: HTTP %d", method, url, resp.StatusCode)
+	}
 	var value api.Trip
 	if err := json.NewDecoder(resp.Body).Decode(&value); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusOK || value.LastPositionAt == nil || !value.LastPositionAt.Equal(at) {
-		t.Fatalf("HTTP %d: last_position_at = %v", resp.StatusCode, value.LastPositionAt)
-	}
+	return value
 }

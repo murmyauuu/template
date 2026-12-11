@@ -15,11 +15,17 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	domaintrip "github.com/murmyauuu/template/internal/domain/trip"
 	tripv1 "github.com/murmyauuu/template/internal/generated/trip/v1"
 	rpcserver "github.com/murmyauuu/template/internal/grpc/server"
 	"github.com/murmyauuu/template/internal/grpc/trip/watchpositions"
+	createuc "github.com/murmyauuu/template/internal/usecase/trip/create"
+	addpositionuc "github.com/murmyauuu/template/internal/usecase/trip/position/create"
+	listpositionsuc "github.com/murmyauuu/template/internal/usecase/trip/position/list"
 )
 
 type getStub func(context.Context, uuid.UUID) (domaintrip.Trip, error)
@@ -96,7 +102,68 @@ func TestWatchRejectsUnavailableTrips(t *testing.T) {
 	}
 }
 
+func TestTripRPCValidationAndInternalErrors(t *testing.T) {
+	failure := errors.New("ошибка тестового хранилища")
+	conn := testConn(t, &Service{
+		Create: createFailure{err: failure},
+		Finish: getStub(func(context.Context, uuid.UUID) (domaintrip.Trip, error) { return domaintrip.Trip{}, failure }),
+		Add:    addPositionFailure{err: failure},
+		List:   listPositionsFailure{err: failure},
+	})
+	id := uuid.NewString()
+	point := &tripv1.Coordinates{Latitude: 54, Longitude: 40}
+	for _, test := range []struct {
+		name, method string
+		request      proto.Message
+		want         codes.Code
+	}{
+		{"Create без user_id", tripv1.TripService_CreateTrip_FullMethodName, &tripv1.CreateTripRequest{}, codes.InvalidArgument},
+		{"Finish без trip_id", tripv1.TripService_FinishTrip_FullMethodName, &tripv1.FinishTripRequest{}, codes.InvalidArgument},
+		{"Add без recorded_at", tripv1.TripService_AddPosition_FullMethodName, &tripv1.AddPositionRequest{TripId: id, Coordinates: point}, codes.InvalidArgument},
+		{"ошибка Create", tripv1.TripService_CreateTrip_FullMethodName, &tripv1.CreateTripRequest{UserId: id, DriverId: id, StartPoint: point, EndPoint: point}, codes.Internal},
+		{"ошибка Finish", tripv1.TripService_FinishTrip_FullMethodName, &tripv1.FinishTripRequest{TripId: id}, codes.Internal},
+		{"ошибка Add", tripv1.TripService_AddPosition_FullMethodName, &tripv1.AddPositionRequest{TripId: id, Coordinates: point, RecordedAt: timestamppb.Now()}, codes.Internal},
+		{"ошибка List", tripv1.TripService_ListPositions_FullMethodName, &tripv1.ListPositionsRequest{TripId: id}, codes.Internal},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := conn.Invoke(ctx, test.method, test.request, &emptypb.Empty{})
+			got := status.Convert(err)
+			if got.Code() != test.want {
+				t.Fatalf("код = %s, ожидался %s, ошибка = %v", got.Code(), test.want, err)
+			}
+			if test.want == codes.Internal && got.Message() != "internal server error" {
+				t.Fatalf("внутреннее сообщение раскрыто клиенту: %v", err)
+			}
+		})
+	}
+}
+
+type createFailure struct{ err error }
+
+func (s createFailure) Execute(context.Context, createuc.Input, *uuid.UUID) (createuc.Output, error) {
+	return createuc.Output{}, s.err
+}
+
+type addPositionFailure struct{ err error }
+
+func (s addPositionFailure) Execute(context.Context, addpositionuc.Input) (addpositionuc.Output, error) {
+	return addpositionuc.Output{}, s.err
+}
+
+type listPositionsFailure struct{ err error }
+
+func (s listPositionsFailure) Execute(context.Context, listpositionsuc.Input) (listpositionsuc.Output, error) {
+	return listpositionsuc.Output{}, s.err
+}
+
 func testClient(t *testing.T, svc tripv1.TripServiceServer) tripv1.TripServiceClient {
+	t.Helper()
+	return tripv1.NewTripServiceClient(testConn(t, svc))
+}
+
+func testConn(t *testing.T, svc tripv1.TripServiceServer) *grpc.ClientConn {
 	t.Helper()
 	listener := bufconn.Listen(1024 * 1024)
 	srv, err := rpcserver.New(svc, slog.New(slog.DiscardHandler), noop.NewMeterProvider().Meter("test"))
@@ -125,5 +192,5 @@ func testClient(t *testing.T, svc tripv1.TripServiceServer) tripv1.TripServiceCl
 			t.Error(err)
 		}
 	})
-	return tripv1.NewTripServiceClient(conn)
+	return conn
 }
