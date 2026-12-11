@@ -15,7 +15,11 @@ import (
 
 	"github.com/murmyauuu/template/api"
 	"github.com/murmyauuu/template/internal/config"
+	"github.com/murmyauuu/template/internal/consumer/tripcommands"
 	pushgateway "github.com/murmyauuu/template/internal/gateway/push"
+	rpcserver "github.com/murmyauuu/template/internal/grpc/server"
+	rpctrip "github.com/murmyauuu/template/internal/grpc/trip"
+	"github.com/murmyauuu/template/internal/grpc/trip/watchpositions"
 	httpx "github.com/murmyauuu/template/internal/http"
 	"github.com/murmyauuu/template/internal/http/domainerror"
 	"github.com/murmyauuu/template/internal/http/middleware"
@@ -24,6 +28,7 @@ import (
 	tripget "github.com/murmyauuu/template/internal/http/trip/get"
 	positioncreate "github.com/murmyauuu/template/internal/http/trip/position/create"
 	positionlist "github.com/murmyauuu/template/internal/http/trip/position/list"
+	"github.com/murmyauuu/template/internal/infra/kafka"
 	"github.com/murmyauuu/template/internal/infra/postgres"
 	"github.com/murmyauuu/template/internal/infra/postgres/transaction"
 	"github.com/murmyauuu/template/internal/infra/telemetry"
@@ -38,6 +43,7 @@ import (
 
 type Container struct {
 	Server   *http.Server
+	GRPC     *rpcserver.Server
 	Logger   *slog.Logger
 	Shutdown func(context.Context) error
 }
@@ -106,8 +112,79 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 	meter := otelMeter()
 	metrics := telemetry.NewTripMetrics(meter)
 
-	gateway := pushgateway.New(cfg.Positions.PushURL, cfg.Positions.PushTimeout)
+	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
+	getUC := ucget.New(repo)
+	watch := watchpositions.New()
+	positionCreateUC := ucpositioncreate.New(repo, tx, metrics, watch)
+	positionListUC := ucpositionlist.New(repo)
+
 	queue := positions.NewQueue(cfg.Positions.QueueSize, metrics, logger)
+	gateway, err := newPushGateway(cfg, logger, meter)
+	if err != nil {
+		pool.Close()
+		_ = shutdown(ctx)
+		return nil, fmt.Errorf("build Push gateway: %w", err)
+	}
+	var publisher ucfinish.CompletedPublisher
+	var consumer *tripcommands.Consumer
+	closeProducer := func() {}
+	if len(cfg.Kafka.Brokers) != 0 {
+		producer, err := kafka.NewProducer(cfg.Kafka.Brokers, cfg.Kafka.EventsTopic, meter)
+		if err != nil {
+			gateway.Close()
+			pool.Close()
+			_ = shutdown(ctx)
+			return nil, fmt.Errorf("build Kafka producer: %w", err)
+		}
+		publisher, closeProducer = producer, producer.Close
+		consumer, err = tripcommands.New(cfg.Kafka.Brokers, cfg.Kafka.CommandsTopic, cfg.Kafka.ConsumerGroup, cfg.Kafka.CommandsDLQTopic,
+			uccreate.NewCommandUsecase(createUC, repo), logger, meter)
+		if err != nil {
+			closeProducer()
+			gateway.Close()
+			pool.Close()
+			_ = shutdown(ctx)
+			return nil, fmt.Errorf("build Kafka consumer: %w", err)
+		}
+	}
+	finishUC := ucfinish.New(repo, tx, history, metrics, logger, publisher, watch)
+	grpcServer, err := rpcserver.New(&rpctrip.Service{
+		Create: createUC, Get: getUC, Finish: finishUC,
+		Add: positionCreateUC, List: positionListUC, Queue: queue, Watch: watch,
+	}, logger, meter)
+	if err != nil {
+		if consumer != nil {
+			consumer.Close()
+		}
+		closeProducer()
+		gateway.Close()
+		pool.Close()
+		_ = shutdown(ctx)
+		return nil, fmt.Errorf("build gRPC server: %w", err)
+	}
+
+	stopConsumer := func(context.Context) error { return nil }
+	if consumer != nil {
+		consumeCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		workCtx, cancelWork := context.WithCancel(context.WithoutCancel(ctx))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer cancelWork()
+			consumer.Run(consumeCtx, workCtx)
+		}()
+		stopConsumer = func(ctx context.Context) error {
+			cancel()
+			select {
+			case <-done:
+				return nil
+			case <-ctx.Done():
+				cancelWork()
+				return ctx.Err()
+			}
+		}
+	}
+
 	scanner := positions.NewScanner(
 		repo, queue, cfg.Positions.StaleAfter,
 		positions.NewTicker(cfg.Positions.CheckInterval),
@@ -132,12 +209,6 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		cancelWorkers: cancelWorkers,
 		closeGateway:  gateway.Close,
 	}
-
-	createUC := uccreate.New(repo, tx, history, idempotency, cfg.IdempotencyTTL, metrics, logger)
-	getUC := ucget.New(repo)
-	finishUC := ucfinish.New(repo, tx, history, metrics, logger)
-	positionCreateUC := ucpositioncreate.New(repo, tx, metrics)
-	positionListUC := ucpositionlist.New(repo)
 
 	createHandler := &tripcreate.Handler{Usecase: createUC, Logger: logger}
 	getHandler := &tripget.Handler{Usecase: getUC, Logger: logger}
@@ -167,10 +238,19 @@ func New(ctx context.Context, cfg config.Config) (*Container, error) {
 		IdleTimeout:       cfg.HTTP.IdleTimeout,
 	}
 
-	c := &Container{Server: srv, Logger: logger, Shutdown: func(ctx context.Context) error {
-		var err error
-		err = errors.Join(err, srv.Shutdown(ctx))
+	c := &Container{Server: srv, GRPC: grpcServer, Logger: logger, Shutdown: func(ctx context.Context) error {
+		watch.Close()
+		grpcStopped := make(chan error, 1)
+		go func() { grpcStopped <- grpcServer.Shutdown(ctx) }()
+		consumerStopped := make(chan error, 1)
+		go func() { consumerStopped <- stopConsumer(ctx) }()
+		err := srv.Shutdown(ctx)
+		if err != nil {
+			err = errors.Join(err, srv.Close())
+		}
+		err = errors.Join(err, <-grpcStopped, <-consumerStopped)
 		err = errors.Join(err, background.stop(ctx))
+		closeProducer()
 		pool.Close()
 		// Коллектор может быть недоступен: это не должно срывать остановку сервиса.
 		if telemetryErr := shutdown(ctx); telemetryErr != nil {
@@ -225,6 +305,22 @@ func (s *server) Ready(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, "application/json", api.HealthResponse{Status: api.Ok})
+}
+
+type pushConnection interface {
+	positions.PushGateway
+	Close()
+}
+
+func newPushGateway(cfg config.Config, logger *slog.Logger, meter metric.Meter) (pushConnection, error) {
+	if cfg.GRPC.PushAddr != "" {
+		gateway, err := pushgateway.NewGRPC(cfg.GRPC.PushAddr, cfg.Positions.PushTimeout, logger, meter)
+		if err != nil {
+			return nil, err
+		}
+		return gateway, nil
+	}
+	return pushgateway.New(cfg.Positions.PushURL, cfg.Positions.PushTimeout), nil
 }
 
 func otelMeter() metric.Meter {

@@ -41,6 +41,10 @@ func New(repo tripRepository, tx txManager, history historyRepository, idempoten
 }
 
 func (u *Usecase) Execute(ctx context.Context, in Input, key *uuid.UUID) (Output, error) {
+	return u.execute(ctx, in, key, nil)
+}
+
+func (u *Usecase) execute(ctx context.Context, in Input, key *uuid.UUID, claimCommand func(context.Context, uuid.UUID) (bool, error)) (Output, error) {
 	var hash [sha256.Size]byte
 	if key != nil {
 		body, err := json.Marshal(in)
@@ -69,6 +73,12 @@ func (u *Usecase) Execute(ctx context.Context, in Input, key *uuid.UUID) (Output
 		id, err := uuid.NewRandom()
 		if err != nil {
 			return fmt.Errorf("generate trip ID: %w", err)
+		}
+		if claimCommand != nil {
+			fresh, err = claimCommand(ctx, id)
+			if err != nil || !fresh {
+				return err
+			}
 		}
 		value, err := domaintrip.NewTrip(id, in.UserId, in.DriverId, in.StartPoint, in.EndPoint, in.Price, time.Now())
 		if err != nil {

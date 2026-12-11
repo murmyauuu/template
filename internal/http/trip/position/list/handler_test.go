@@ -17,11 +17,13 @@ import (
 )
 
 type fakeUsecase struct {
-	out uc.Output
-	err error
+	out   uc.Output
+	err   error
+	input uc.Input
 }
 
-func (f *fakeUsecase) Execute(_ context.Context, _ uuid.UUID) (uc.Output, error) {
+func (f *fakeUsecase) Execute(_ context.Context, input uc.Input) (uc.Output, error) {
+	f.input = input
 	return f.out, f.err
 }
 
@@ -60,5 +62,34 @@ func TestHandlerListPositionsNotFound(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound || !bytes.Contains(rec.Body.Bytes(), []byte("trip_not_found")) {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandlerListPositionsKeepsFullList(t *testing.T) {
+	tripID := uuid.New()
+	positions := make([]domaintrip.Position, 10001)
+	for i := range positions {
+		positions[i] = domaintrip.Position{
+			Id: int64(i + 1), TripId: tripID,
+			RecordedAt: time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC),
+		}
+	}
+	fake := &fakeUsecase{out: uc.Output{Positions: positions}}
+	h := &Handler{Usecase: fake}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/trips/"+tripID.String()+"/positions?limit=1", nil)
+	rec := httptest.NewRecorder()
+	h.ListTripPositions(rec, req, tripID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("статус = %d, тело = %s", rec.Code, rec.Body.String())
+	}
+	if fake.input.TripId != tripID || fake.input.Filter.From != nil || fake.input.Filter.To != nil || fake.input.Filter.Limit != 0 {
+		t.Fatalf("HTTP должен запрашивать полный список: %+v", fake.input)
+	}
+	var got api.TripPositionsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("декодирование ответа: %v", err)
+	}
+	if len(got.Positions) != len(positions) || got.Positions[0].Id != 1 || got.Positions[len(positions)-1].Id != int64(len(positions)) {
+		t.Fatalf("список усечён: получено %d, ожидалось %d", len(got.Positions), len(positions))
 	}
 }

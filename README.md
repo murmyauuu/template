@@ -1,7 +1,11 @@
 # TripGo
 
 Сервис поездок для курса «Разработка микросервисов на Go».
-Текущая работа — лабораторная № 2: архитектура, качество кода и observability.
+Текущая работа — лабораторная № 4. Сервис поездок доступен по HTTP и gRPC.
+Push Service вызывается по gRPC или HTTP в зависимости от конфигурации.
+Завершение поездки публикует событие в Kafka при настроенном брокере.
+Consumer создаёт поездки по командам Kafka и отправляет необработанные команды в DLQ.
+Клиенты gRPC могут подписаться на новые координаты активной поездки.
 
 ## Состояние
 
@@ -47,7 +51,8 @@
 
 ## Требования
 
-- Go 1.24 или новее;
+- Go 1.26 или новее;
+- `protoc` (генерация проверяется с `libprotoc 36.2`);
 - Docker с запущенным daemon;
 - GNU Make;
 - `tripgoctl` из [course-infra](https://github.com/course-go-autumn-2026/course-infra).
@@ -58,8 +63,9 @@
 
 ## Окружение
 
-В корне уже лежит `environment.toml` для лабораторной № 1.
-Он включает только PostgreSQL.
+В корне лежит официальный `environment.toml` лабораторной № 4:
+PostgreSQL, observability, Push Service и Redpanda.
+Новые компоненты приложения на этом этапе не запускаются.
 
 В терминале Linux/macOS из корня проекта:
 
@@ -70,13 +76,13 @@ tripgoctl environment start
 tripgoctl connect
 ```
 
-В WSL этот репозиторий доступен по пути `/mnt/d/template`.
+В WSL рабочая копия ЛР4 доступна по пути `/mnt/d/template-lab4`.
 Если CLI установлен в пользовательский каталог, добавьте его в PATH
 текущего терминала:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-cd /mnt/d/template
+cd /mnt/d/template-lab4
 ```
 
 Во время работы оставляйте сеанс Ubuntu открытым: остановка WSL останавливает
@@ -86,9 +92,11 @@ cd /mnt/d/template
 
 Адрес PostgreSQL берётся из `.env`, который создаёт `tripgoctl`.
 Этот файл, каталог `.tripgo/` и собранные бинарники исключены из Git.
-Makefile загружает `.env.example`, затем `.env`: локальные адреса из `tripgoctl`
-заменяют значения примера. Настройки можно переопределить при вызове Make,
-например `make run HTTP_ADDR=:8081`.
+Makefile загружает безопасный `.env.example` для всех целей. Только `run`,
+`migrate`, `migrate-down` и `migrate-status` дополнительно читают `.env`.
+`generate`, `build`, `test`, `test-integration` и `lint` этот файл не читают;
+совместный вызов этих целей с runtime-целями запрещён.
+Настройки можно переопределить при вызове Make, например `make run HTTP_ADDR=:8081`.
 
 ## Наблюдаемость
 
@@ -146,7 +154,7 @@ flowchart LR
 обработки содержит `link` на спан проверки.
 
 Порядок остановки: HTTP-сервер, сканер, очередь, воркеры, рабочий контекст,
-HTTP-клиент, пул базы.
+клиент Push Service, пул базы.
 
 ## Конфигурация
 
@@ -180,8 +188,25 @@ HTTP-клиент, пул базы.
 | `POSITION_STALE_AFTER` | Возраст координаты, после которого поездку опрашиваем, по умолчанию `60s` |
 | `POSITION_WORKERS` | Число воркеров пула, по умолчанию `4` |
 | `POSITION_QUEUE_SIZE` | Ёмкость очереди, по умолчанию `100` |
-| `PUSH_HTTP_URL` | Адрес Push Service, создаётся `tripgoctl` в `.env` |
+| `PUSH_HTTP_URL` | HTTP-адрес Push Service. Требуется при пустом `PUSH_GRPC_ADDR` |
 | `PUSH_REQUEST_TIMEOUT` | Таймаут одного запроса к Push Service, по умолчанию `1s` |
+| `GRPC_ADDR` | Адрес gRPC-сервера, по умолчанию `:9091` |
+| `PUSH_GRPC_ADDR` | Адрес gRPC Push Service `host:port`, создаётся `tripgoctl` в `.env` |
+| `BROKER_BROKERS` | Список адресов Kafka `host:port` через запятую. Пустое значение отключает producer и consumer |
+| `TRIP_EVENTS_TOPIC` | Топик событий, по умолчанию `trip.events.v1` |
+| `TRIP_COMMANDS_TOPIC` | Топик команд, по умолчанию `trip.commands.v1` |
+| `TRIP_COMMANDS_DLQ_TOPIC` | Топик ошибок команд, по умолчанию `trip.commands.v1.dlq` |
+| `CONSUMER_GROUP` | Группа потребителя, по умолчанию `trip-service` |
+
+При заданном `PUSH_GRPC_ADDR` сервис использует gRPC с одним переиспользуемым
+соединением. При пустом `PUSH_GRPC_ADDR` используется `PUSH_HTTP_URL`.
+Для выбора HTTP при `make run` задайте `PUSH_GRPC_ADDR=` в `.env`.
+
+Исходящий `SendPush` использует `PUSH_REQUEST_TIMEOUT`. Логи содержат
+`grpc_code` при ошибке, а гистограмма `rpc.client.duration` в секундах
+записывает `rpc.method` и `rpc.grpc.status_code`. Коды `UNAVAILABLE`,
+`DEADLINE_EXCEEDED` и `RESOURCE_EXHAUSTED` видны отдельно.
+При подключении новых компонентов проверка обязательных адресов будет расширена.
 
 Продолжительности записываются с единицей измерения, например `5s` или `30m`.
 При ошибке конфигурации возвращается имя переменной; пароль из URL в ошибку
@@ -189,8 +214,18 @@ HTTP-клиент, пул базы.
 
 ## Генерация и сборка
 
-`oapi-codegen` версии `v2.5.1` и `goose` версии `v3.24.1` закреплены в `go.mod`
-как Go tools. Отдельная глобальная установка не нужна.
+В `go.mod` закреплены Go tools: `oapi-codegen v2.5.1`, `mockgen v0.6.0`,
+`goose v3.24.1`, `protoc-gen-go v1.36.12` и `protoc-gen-go-grpc v1.6.2`.
+Глобальная установка Go-плагинов не нужна. `make generate` получает пути
+к protobuf-плагинам через `go tool -n`; требуются Go, GNU Make, `mkdir`
+и установленный `protoc` в PATH. Другой путь задаётся как `make generate PROTOC=/путь/к/protoc`.
+
+`make generate` обновляет OpenAPI, все моки и оба protobuf-контракта.
+Результаты protobuf лежат в `internal/generated/{trip,push}/v1/`.
+Go-пакет опубликованного `push.proto` переопределяется опциями `Mpush/v1/push.proto`
+для обоих плагинов, сам контракт не меняется.
+Собственный `trip_service.proto` содержит пять unary-методов и server-streaming
+`WatchTripPositions`.
 
 ```sh
 make generate
@@ -199,10 +234,12 @@ go vet ./...
 make test
 ```
 
-В `api/oapi-codegen.yaml` перечислены операции текущей работы:
-`createTrip`, `getTrip`, `finishTrip`, `health`, `ready`.
+В `api/oapi-codegen.yaml` перечислены операции:
+`createTrip`, `getTrip`, `finishTrip`, `createTripPosition`, `listTripPositions`,
+`health`, `ready`.
 Результат лежит в `api/trip.gen.go`; этот файл не редактируется вручную.
-Исходные файлы в `contracts/` скопированы из курса без изменений.
+Опубликованные OpenAPI, `push.proto` и форматы событий не изменяются.
+`trip_service.proto` — собственный дополняемый контракт сервиса.
 `make test` запускает все тесты с `-race` и печатает итоговое покрытие
 пакетов `internal/domain/...` и `internal/usecase/...` (порог — не ниже 50%).
 
@@ -231,8 +268,9 @@ curl -i http://localhost:8080/ready
 Если подключение не удалось, сервис завершается с ошибкой до запуска HTTP.
 Размер пула, время жизни и таймаут подключения берутся из env.
 
-`SIGINT` (Ctrl+C) и `SIGTERM` запускают остановку: сервер прекращает принимать
-соединения, дожидается текущих запросов, затем закрывает пул. На весь процесс
+`SIGINT` (Ctrl+C) и `SIGTERM` запускают остановку. HTTP и gRPC прекращают
+принимать соединения и дожидаются текущих запросов. Затем останавливаются
+фоновые задачи и закрывается пул PostgreSQL. На весь процесс
 отведён `SHUTDOWN_TIMEOUT`. Если бюджет исчерпан, процесс пишет ошибку в лог
 и завершается с ненулевым кодом. Логи выводятся в stdout в формате JSON.
 
@@ -253,17 +291,169 @@ make migrate-status
 После завершения поездки водитель снова может получить активную поездку.
 
 `00002_create_trip_status_history.sql` создаёт журнал статусов с внешним ключом
-на поездку и `ON DELETE CASCADE`. Колонка `last_position_at` появится в работе 3.
+на поездку и `ON DELETE CASCADE`.
 
 `00003_create_trip_idempotency.sql` хранит ключ, SHA-256 данных запроса, исходный
 ответ и срок действия. Индекс по `expires_at` используется для очистки.
 
-`make migrate-down` откатывает одну последнюю миграцию. Для полного отката этих
-трёх миграций команду выполняют трижды: сначала удаляются ключи, затем история и поездки.
+`00004_positions.sql` добавляет таблицу координат, колонку `last_position_at`
+и индекс для поиска поездок без свежих координат.
+
+`00005_processed_commands.sql` добавляет журнал обработанных Kafka-команд.
+
+`make migrate-down` откатывает одну последнюю миграцию. Полный откат выполняется
+пятью вызовами в порядке, обратном применению миграций.
 `make migrate` применяет их снова. Откат удаляет данные соответствующей таблицы.
 Уже применённые SQL-файлы не редактируются; изменения схемы идут новыми миграциями.
 
 ## Проверка операций
+
+### Событие завершения поездки
+
+После успешного коммита PostgreSQL сценарий завершения публикует JSON в
+`TRIP_EVENTS_TOPIC` (по умолчанию `trip.events.v1`). Ключ записи — `trip_id`.
+Заголовки — `event_type=trip.completed`, `event_id` и
+`content-type=application/json`. UUID события одинаков в заголовке и теле.
+При наличии входящей трассы добавляется W3C TraceContext.
+
+Сервис ждёт подтверждение брокера до двух секунд. После коммита попытка отправки
+продолжается независимо от отмены входящего запроса. Ошибка публикации фиксируется
+в логе уровня `ERROR` и счётчике `tripgo.events.published` с `result=error`.
+Завершённая поездка при этом остаётся в БД, а HTTP и gRPC возвращают успех.
+Событие может потеряться при сбое после коммита БД и до доставки в Kafka.
+При потере подтверждения доставка остаётся неизвестной. Повторный запрос
+завершения получает ошибку «поездка уже завершена» и событие не отправляет.
+
+Интеграционный тест `TestKafkaFinishPublishesEvent` завершает поездку через HTTP
+и читает событие из Kafka. Задайте `DATABASE_URL`, `TRIPGO_TEST_KAFKA_BROKERS` и
+`TRIPGO_TEST_KAFKA_EVENTS_TOPIC` с именем отдельного пустого топика. На брокере
+также нужны топики с тем же именем и суффиксами `.commands` и `.commands.dlq`.
+
+```sh
+go test -tags integration ./cmd/trip-service -run '^TestKafkaFinishPublishesEvent$' -v
+```
+
+### Команды создания поездки
+
+При заданном `BROKER_BROKERS` consumer читает `TRIP_COMMANDS_TOPIC` (по
+умолчанию `trip.commands.v1`) в группе `CONSUMER_GROUP` (`trip-service`).
+Ключ записи — `driver_id`, тело — JSON по контракту команды, заголовок —
+`content-type: application/json`. Вставка
+`command_id` в `processed_commands` и создание поездки выполняются в одной
+транзакции. При повторном `command_id` новая поездка не создаётся.
+
+Автокоммит отключён. Offset подтверждается после коммита БД, распознанного
+дубля или подтверждённой отправки в `TRIP_COMMANDS_DLQ_TOPIC`
+(`trip.commands.v1.dlq`). Consumer берёт до четырёх записей за чтение,
+обрабатывает разные партиции параллельно, а записи одной партиции последовательно.
+Запись в DLQ сохраняет исходные ключ, тело и заголовки. Дополнительные заголовки —
+`dlq.reason`, `dlq.error`, `dlq.original_topic`, `dlq.original_partition`,
+`dlq.original_offset` и `dlq.occurred_at`.
+После успешной отправки в DLQ consumer пишет лог уровня `ERROR` и продолжает
+обработку партиции. При сбое отправки в DLQ или коммита offset партиция
+приостанавливается на две секунды и возобновляет чтение с первой
+неподтверждённой записи. Пока партиция остаётся у этого consumer, результат
+бизнес-операции хранится в памяти и повторяется только неподтверждённая
+операция Kafka. Другие партиции продолжают обработку. При потере
+подтверждения или смене владельца возможна повторная запись в DLQ.
+
+Счётчик `tripgo.commands.consumed` различает `ok`, `duplicate` и `dlq`.
+Отправка в DLQ также записывает длительность в `messaging.publish.duration`.
+Каждые пять секунд `tripgo.consumer.lag` измеряет суммарный разрыв между
+концом партиций топика команд и подтверждёнными offset группы. Для партиции
+без коммита отсчёт начинается с первой доступной записи.
+
+Для проверки сквозного сценария задайте `DATABASE_URL`,
+`TRIPGO_TEST_KAFKA_BROKERS` и `TRIPGO_TEST_KAFKA_TOPIC`. Тесту нужны PostgreSQL
+с применёнными миграциями и отдельный Kafka-топик без параллельных отправителей.
+Каждый прогон читает записи с текущего конца топика.
+
+```sh
+go test -tags integration ./internal/consumer/tripcommands -run '^TestKafkaCommandCreatesExactlyOneTrip$' -v
+```
+
+Для `TestKafkaDLQThenCreatesTrip` задайте имена двух отдельных тестовых топиков
+в `TRIPGO_TEST_KAFKA_DLQ_INPUT_TOPIC` и `TRIPGO_TEST_KAFKA_DLQ_TOPIC`.
+`TestKafkaRecoversWhenDLQBecomesAvailable` использует тот же тестовый топик
+команд и создаёт одноразовый DLQ. Для этого сценария нужен отдельный брокер
+с выключенным автосозданием топиков.
+
+#### Проверка в Redpanda Console
+
+1. Откройте Redpanda Console по адресу из `tripgoctl connect` и перейдите к
+   `trip.commands.v1`. Опубликуйте [пример команды](contracts/events/README.md)
+   с новыми `command_id` и `driver_id`. В ключ записи положите тот же
+   `driver_id` и задайте `content-type: application/json`.
+2. Отправьте ту же запись ещё раз. В PostgreSQL обе доставки соответствуют
+   одной строке в `processed_commands` и одной поездке.
+3. С тем же ключом и заголовком отправьте текст `{broken`. Откройте запись
+   в `trip.commands.v1.dlq` и разверните её тело и заголовки.
+4. Отправьте следующую корректную команду с новыми `command_id` и `driver_id`.
+   Проверьте появление поездки и нулевой лаг группы.
+
+```sh
+rpk group describe trip-service --brokers "$BROKER_BROKERS"
+```
+
+### Сквозная трассировка
+
+Входящий gRPC читает W3C TraceContext из метаданных. Исходящий вызов Push Service
+передаёт его в метаданных, а producer окончания поездки — в заголовках Kafka.
+Consumer команд извлекает `traceparent` и `tracestate` из записи. Его спан
+`consume <топик>` продолжает трассу отправителя, а запросы PostgreSQL становятся
+дочерними спанами. Без валидного заголовка обработка начинает новую трассу.
+
+Для `TestKafkaTraceAcrossGRPCAndPostgres` задайте `TRIPGO_TEST_KAFKA_TRACE_TOPIC`
+с именем отдельного тестового топика команд, `TRIPGO_TEST_KAFKA_BROKERS` и
+`DATABASE_URL`. Для экспорта в Jaeger укажите полный OTLP/HTTP URL трассировки
+в `TRIPGO_TEST_JAEGER_OTLP`, включая `/v1/traces`. Тестовый gRPC-отправитель
+публикует команду, а consumer создаёт поездку в PostgreSQL. `TRACE_ID` из
+вывода теста позволяет найти цепочку gRPC → publish → consume → PostgreSQL
+в Jaeger.
+
+### gRPC
+
+Сервис `tripgo.trip.v1.TripService` предоставляет `CreateTrip`, `GetTrip`,
+`FinishTrip`, `AddPosition`, `ListPositions` и `WatchTripPositions`. Для `ListPositions` доступны
+включительные границы `from` и `to` и параметр `limit`.
+`CreateTrip` по gRPC принимает поля protobuf-запроса. HTTP-заголовок
+`Idempotency-Key` относится к HTTP API.
+
+Health и reflection доступны на том же адресе. Пример для локального запуска:
+
+```sh
+grpcurl -plaintext localhost:9091 list
+grpcurl -plaintext -d '{"service":"tripgo.trip.v1.TripService"}' localhost:9091 grpc.health.v1.Health/Check
+```
+
+`WatchTripPositions` принимает `trip_id` активной поездки. Каждый подписчик
+получает новые координаты после сохранения через HTTP или gRPC. Историю
+координат можно получить через `ListPositions`. Подписка действует в пределах
+экземпляра сервиса, который сохранил координату. У каждого потока буфер из
+16 координат. При переполнении сервер прекращает рассылку для подписчика
+и завершает его RPC с `RESOURCE_EXHAUSTED`. При заполненном окне HTTP/2
+клиент увидит этот статус после чтения данных, уже переданных gRPC.
+При успешном `FinishTrip` сервер даёт до двух секунд на отправку очереди
+и закрывает поток. Остановка сервиса закрывает потоки, а отмена запроса
+снимает подписку.
+
+```sh
+grpcurl -plaintext -d '{"trip_id":"<UUID активной поездки>"}' localhost:9091 tripgo.trip.v1.TripService/WatchTripPositions
+```
+
+Для RPC пишутся логи и серверные спаны. Гистограмма `rpc.server.duration`
+измеряется в секундах с атрибутами `rpc.method` и `rpc.grpc.status_code`.
+
+| Ошибка | Код gRPC |
+|---|---|
+| Ошибка валидации | `INVALID_ARGUMENT` |
+| Поездка отсутствует | `NOT_FOUND` |
+| Поездка завершена | `FAILED_PRECONDITION` |
+| У водителя есть активная поездка | `ALREADY_EXISTS` |
+| Буфер подписчика переполнен | `RESOURCE_EXHAUSTED` |
+| Внутренняя ошибка | `INTERNAL` |
+
+### HTTP
 
 При запущенном сервисе:
 
@@ -373,7 +563,14 @@ rollback выполняется при раскрутке стека, после
 отдельно от SQL. В `driver_busy` превращается только ошибка `23505` индекса
 `trips_active_driver_uniq`; нарушение других ограничений остаётся внутренней ошибкой.
 Вызовы репозиториев ограничены `DATABASE_QUERY_TIMEOUT` и сохраняют контекст
-транзакции. Время из PostgreSQL приводится к UTC, `last_position_at` пока равно `null`.
+транзакции. Время из PostgreSQL приводится к UTC. Поле `last_position_at`
+в HTTP-ответах содержит максимальное время записи координаты или `null`,
+если координат ещё нет.
+
+Общий сценарий получения координат поддерживает включительные границы `from`
+и `to` и лимит `limit`. Ноль означает отсутствие лимита, положительные значения
+выше 10000 ограничиваются до 10000. HTTP возвращает полный список в порядке
+времени записи и идентификатора точки.
 
 Репозиторий завершает поездку условным `UPDATE ... WHERE status = 'active'`
 с `RETURNING`. Если два запроса приходят одновременно, PostgreSQL блокирует строку
@@ -416,10 +613,10 @@ docker image inspect trip-service:lab2 --format '{{.Size}}'
 cmd/trip-service/    точка входа приложения
 internal/           код сервиса
 api/                сгенерированные HTTP-типы и интерфейсы
-contracts/          неизменённые контракты курса
+contracts/          опубликованные контракты и собственный trip_service.proto
 migrations/         SQL-миграции goose
 deploy/             файлы контейнерного запуска
 ```
 
-Все работы выполняются в одном репозитории. Лабораторная № 2 ведётся
-в ветке `homework/02`; PR направляется в `main` и остаётся открытым до проверки.
+Все работы выполняются в одном репозитории. Лабораторная № 4 ведётся
+в ветке `homework/04`; подготовлен только первый этап без запуска новых компонентов.

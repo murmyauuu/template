@@ -15,10 +15,25 @@ type Config struct {
 	HTTP            HTTP
 	Database        Database
 	Telemetry       Telemetry
+	GRPC            GRPC
+	Kafka           Kafka
 	Positions       Positions
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration
 	IdempotencyTTL  time.Duration
+}
+
+type Kafka struct {
+	Brokers          []string
+	EventsTopic      string
+	CommandsTopic    string
+	CommandsDLQTopic string
+	ConsumerGroup    string
+}
+
+type GRPC struct {
+	Addr     string
+	PushAddr string
 }
 
 type Positions struct {
@@ -127,7 +142,15 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("DATABASE_MIN_CONNS must not exceed DATABASE_MAX_CONNS")
 	}
 
-	cfg.Positions, err = loadPositions()
+	cfg.GRPC, err = loadGRPC()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Kafka, err = loadKafka()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Positions, err = loadPositions(cfg.GRPC.PushAddr)
 	if err != nil {
 		return Config{}, err
 	}
@@ -138,7 +161,7 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-func loadPositions() (Positions, error) {
+func loadPositions(pushGRPCAddr string) (Positions, error) {
 	var cfg Positions
 	var err error
 	cfg.CheckInterval, err = optionalDuration("POSITION_CHECK_INTERVAL", "30s")
@@ -160,6 +183,9 @@ func loadPositions() (Positions, error) {
 	cfg.PushTimeout, err = optionalDuration("PUSH_REQUEST_TIMEOUT", "1s")
 	if err != nil {
 		return Positions{}, err
+	}
+	if pushGRPCAddr != "" {
+		return cfg, nil
 	}
 	cfg.PushURL, err = required("PUSH_HTTP_URL")
 	if err != nil {

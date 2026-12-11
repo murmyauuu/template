@@ -23,6 +23,10 @@ type historyRepository interface {
 	Append(ctx context.Context, tripID uuid.UUID, from *domaintrip.Status, to domaintrip.Status, changedAt time.Time) error
 }
 
+type CompletedPublisher interface {
+	PublishTripCompleted(ctx context.Context, value domaintrip.Trip) error
+}
+
 // tripMetrics отделяет бизнес-метрику от SDK телеметрии: в тесте вместо
 // глобального meter provider достаточно gomock-ожидания вызова.
 type tripMetrics interface {

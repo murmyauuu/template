@@ -42,17 +42,17 @@ func (m *MocktripRepository) EXPECT() *MocktripRepositoryMockRecorder {
 	return m.recorder
 }
 
-// ListPositions mocks base method.
-func (m *MocktripRepository) ListPositions(ctx context.Context, tripID uuid.UUID) ([]trip.Position, error) {
+// ListPositionsFiltered mocks base method.
+func (m *MocktripRepository) ListPositionsFiltered(ctx context.Context, tripID uuid.UUID, filter trip.PositionFilter) ([]trip.Position, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ListPositions", ctx, tripID)
+	ret := m.ctrl.Call(m, "ListPositionsFiltered", ctx, tripID, filter)
 	ret0, _ := ret[0].([]trip.Position)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// ListPositions indicates an expected call of ListPositions.
-func (mr *MocktripRepositoryMockRecorder) ListPositions(ctx, tripID any) *gomock.Call {
+// ListPositionsFiltered indicates an expected call of ListPositionsFiltered.
+func (mr *MocktripRepositoryMockRecorder) ListPositionsFiltered(ctx, tripID, filter any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPositions", reflect.TypeOf((*MocktripRepository)(nil).ListPositions), ctx, tripID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPositionsFiltered", reflect.TypeOf((*MocktripRepository)(nil).ListPositionsFiltered), ctx, tripID, filter)
 }

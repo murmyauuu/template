@@ -5,7 +5,16 @@ import (
 	"time"
 )
 
-const testPushURL = "http://localhost:8090"
+const (
+	testPushURL          = "http://localhost:8090"
+	testBrokerBrokers    = "BROKER_BROKERS"
+	testConsumerGroup    = "CONSUMER_GROUP"
+	testEventsTopic      = "TRIP_EVENTS_TOPIC"
+	testCommandsTopic    = "TRIP_COMMANDS_TOPIC"
+	testCommandsDLQTopic = "TRIP_COMMANDS_DLQ_TOPIC"
+	testGRPCAddr         = "GRPC_ADDR"
+	testPushGRPCAddr     = "PUSH_GRPC_ADDR"
+)
 
 func setRequiredEnv(t *testing.T) {
 	t.Helper()
@@ -33,6 +42,8 @@ func setRequiredEnv(t *testing.T) {
 		"OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG",
 		"POSITION_CHECK_INTERVAL", "POSITION_STALE_AFTER", "POSITION_WORKERS",
 		"POSITION_QUEUE_SIZE", "PUSH_REQUEST_TIMEOUT",
+		testGRPCAddr, testPushGRPCAddr, testBrokerBrokers, testEventsTopic,
+		testCommandsTopic, testCommandsDLQTopic, testConsumerGroup,
 	} {
 		t.Setenv(name, "")
 	}

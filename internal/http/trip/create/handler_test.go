@@ -63,6 +63,13 @@ func TestHandlerCreateSuccess(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201", rr.Code)
 	}
+	var response map[string]json.RawMessage
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if got := response["last_position_at"]; string(got) != "null" {
+		t.Fatalf("last_position_at = %s, want null", got)
+	}
 	if !fu.called {
 		t.Fatal("usecase was not called")
 	}
