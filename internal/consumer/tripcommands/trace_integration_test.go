@@ -64,17 +64,18 @@ func TestKafkaTraceAcrossGRPCAndPostgres(t *testing.T) {
 	history := repository.NewHistoryRepository(pool, 5*time.Second)
 	handler := create.NewCommandUsecase(create.New(repo, tx, history, nil, 0, integrationMetrics{}, nil), repo)
 	addresses := strings.Split(brokers, ",")
-	consumer, err := New(addresses, topic, "tripgo-trace-"+uuid.NewString(), topic+".dlq",
-		handler, slog.New(slog.DiscardHandler), noop.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	startTraceConsumer(t, ctx, consumer)
 	producer, err := kgo.NewClient(kgo.SeedBrokers(addresses...), kgo.DisableIdempotentWrite(), kgo.RecordDeliveryTimeout(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(producer.Close)
+	group := testGroupAtEnd(t, ctx, producer, topic)
+	consumer, err := New(addresses, topic, group, topic+".dlq",
+		handler, slog.New(slog.DiscardHandler), noop.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	startIntegrationConsumer(t, ctx, consumer)
 	client := traceClient(t, publishRPC{client: producer, record: commandRecord(topic, 0, 0, driver, command)})
 	traceID := requestTrace(t, ctx, client)
 	checkTraceChain(t, ctx, recorder, traceID, topic)
@@ -124,7 +125,7 @@ func setupTraceTest(t *testing.T, ctx context.Context, endpoint string) (*sdktra
 	return tp, recorder
 }
 
-func startTraceConsumer(t *testing.T, ctx context.Context, consumer *Consumer) {
+func startIntegrationConsumer(t *testing.T, ctx context.Context, consumer *Consumer) {
 	t.Helper()
 	run, stop := context.WithCancel(ctx)
 	done := make(chan struct{})

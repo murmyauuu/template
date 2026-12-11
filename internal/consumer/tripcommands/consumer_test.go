@@ -25,6 +25,7 @@ type partitionStub struct {
 	mu        sync.Mutex
 	committed []*kgo.Record
 	paused    []int32
+	offsets   map[string]map[int32]kgo.EpochOffset
 }
 
 func (s *partitionStub) CommitRecords(_ context.Context, records ...*kgo.Record) error {
@@ -41,6 +42,10 @@ func (s *partitionStub) PauseFetchPartitions(partitions map[string][]int32) map[
 		s.paused = append(s.paused, ids...)
 	}
 	return partitions
+}
+
+func (s *partitionStub) SetOffsets(offsets map[string]map[int32]kgo.EpochOffset) {
+	s.offsets = offsets
 }
 
 func TestProcessFetchesCommitsSuccessAndDuplicateWithFailedPartitionPaused(t *testing.T) {
@@ -81,6 +86,9 @@ func TestProcessFetchesCommitsSuccessAndDuplicateWithFailedPartitionPaused(t *te
 	}}}})
 	if len(client.paused) != 1 || client.paused[0] != 0 {
 		t.Fatalf("приостановлены партиции %v, ожидалась только 0", client.paused)
+	}
+	if offsets := client.offsets[topic]; len(offsets) != 1 || offsets[0].Offset != 1 {
+		t.Fatalf("курсор должен вернуться к первой неподтверждённой команде: %v", offsets)
 	}
 	committed := map[int32]int64{}
 	for _, record := range client.committed {

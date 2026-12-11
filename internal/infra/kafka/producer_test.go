@@ -10,8 +10,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/propagation"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	domaintrip "github.com/murmyauuu/template/internal/domain/trip"
 )
@@ -32,6 +36,16 @@ func TestPublishTripCompletedRecord(t *testing.T) {
 		Id: uuid.New(), UserId: uuid.New(), DriverId: uuid.New(), Price: 125,
 		StartedAt: now.Add(-time.Hour), FinishedAt: &now, Status: domaintrip.StatusCompleted,
 	}
+	spans := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans))
+	t.Cleanup(func() {
+		if err := provider.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	tracer := provider.Tracer("test")
+	ctx, request := tracer.Start(context.Background(), "finish")
+	defer request.End()
 	stub := recordWriterFunc(func(ctx context.Context, record *kgo.Record) error {
 		if _, ok := ctx.Deadline(); !ok {
 			t.Fatal("у публикации нет дедлайна")
@@ -55,6 +69,12 @@ func TestPublishTripCompletedRecord(t *testing.T) {
 			headers["content-type"] != "application/json" {
 			t.Fatalf("заголовки = %v", headers)
 		}
+		fromHeader := propagation.TraceContext{}.Extract(context.Background(), propagation.MapCarrier(headers))
+		published := trace.SpanContextFromContext(fromHeader)
+		if !published.IsRemote() || published.TraceID() != request.SpanContext().TraceID() ||
+			published.SpanID() != trace.SpanContextFromContext(ctx).SpanID() || published.SpanID() == request.SpanContext().SpanID() {
+			t.Fatalf("traceparent не указывает на спан публикации: %s", headers["traceparent"])
+		}
 		checkBody(t, event, value)
 		return nil
 	})
@@ -62,8 +82,14 @@ func TestPublishTripCompletedRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.PublishTripCompleted(context.Background(), value); err != nil {
+	p.tracer = tracer
+	if err := p.PublishTripCompleted(ctx, value); err != nil {
 		t.Fatal(err)
+	}
+	ended := spans.Ended()
+	if len(ended) != 1 || ended[0].SpanKind() != trace.SpanKindProducer ||
+		ended[0].Parent().SpanID() != request.SpanContext().SpanID() {
+		t.Fatalf("не записан дочерний спан публикации: %v", ended)
 	}
 }
 

@@ -43,6 +43,9 @@ func loadKafka() (Kafka, error) {
 		}
 		*setting.value = value
 	}
+	if cfg.EventsTopic == cfg.CommandsTopic || cfg.EventsTopic == cfg.CommandsDLQTopic || cfg.CommandsTopic == cfg.CommandsDLQTopic {
+		return Kafka{}, fmt.Errorf("TRIP_EVENTS_TOPIC, TRIP_COMMANDS_TOPIC и TRIP_COMMANDS_DLQ_TOPIC должны различаться")
+	}
 	cfg.ConsumerGroup = optional("CONSUMER_GROUP", "trip-service")
 	if strings.ContainsFunc(cfg.ConsumerGroup, unicode.IsControl) {
 		return Kafka{}, fmt.Errorf("CONSUMER_GROUP не должен содержать управляющие символы")

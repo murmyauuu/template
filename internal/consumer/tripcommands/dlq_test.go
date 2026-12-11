@@ -11,9 +11,53 @@ import (
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel/metric/noop"
+
+	"github.com/murmyauuu/template/internal/usecase/trip/create"
 )
 
-const testCommandsTopic = "commands"
+const (
+	testCommandsTopic = "commands"
+	testDLQTopic      = "commands.dlq"
+)
+
+func TestFailedDLQKeepsTheOriginalBusinessOutcome(t *testing.T) {
+	counter, err := noop.NewMeterProvider().Meter("test").Int64Counter("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := commandRecord(testCommandsTopic, 0, 0, uuid.New(), uuid.New())
+	client := &partitionStub{}
+	c := &Consumer{logger: slog.New(slog.DiscardHandler), consumed: counter, dlqTopic: testDLQTopic}
+	var calls, attempts int
+	processingErr := errors.New("временная ошибка БД")
+	publishErr := errors.New("DLQ недоступен")
+	c.create = creatorFunc(func(context.Context, uuid.UUID, create.Input) (create.Output, error) {
+		calls++
+		if calls == 1 {
+			return create.Output{}, processingErr
+		}
+		return create.Output{Fresh: true}, nil
+	})
+	c.publishDLQ = func(_ context.Context, record *kgo.Record) error {
+		attempts++
+		if attempts == 1 {
+			return publishErr
+		}
+		if string(record.Value) != string(source.Value) {
+			t.Fatal("в DLQ ушла другая команда")
+		}
+		return nil
+	}
+	if err := c.processRecord(context.Background(), client, source); !errors.Is(err, publishErr) {
+		t.Fatalf("ожидалась ошибка DLQ, получено %v", err)
+	}
+	if err := c.processRecord(context.Background(), client, source); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || attempts != 2 || len(client.committed) != 1 {
+		t.Fatalf("вызовов создания %d, отправок DLQ %d, коммитов %d", calls, attempts, len(client.committed))
+	}
+}
 
 func TestMalformedCommandCommitsAfterDLQ(t *testing.T) {
 	counter, err := noop.NewMeterProvider().Meter("test").Int64Counter("test")
@@ -25,7 +69,7 @@ func TestMalformedCommandCommitsAfterDLQ(t *testing.T) {
 		Headers: []kgo.RecordHeader{{Key: "content-type", Value: []byte("application/json")}},
 	}
 	client := &partitionStub{}
-	c := &Consumer{logger: slog.New(slog.DiscardHandler), consumed: counter, dlqTopic: "commands.dlq"}
+	c := &Consumer{logger: slog.New(slog.DiscardHandler), consumed: counter, dlqTopic: testDLQTopic}
 	failure := errors.New("брокер не принял DLQ")
 	c.publishDLQ = func(context.Context, *kgo.Record) error { return failure }
 	if err := c.processRecord(context.Background(), client, source); !errors.Is(err, failure) || len(client.committed) != 0 {
@@ -72,7 +116,7 @@ func TestPartitionLag(t *testing.T) {
 func TestDLQRecordMetadata(t *testing.T) {
 	driver := uuid.NewString()
 	source := &kgo.Record{Topic: testCommandsTopic, Partition: 2, Offset: 7, Key: []byte(driver)}
-	got := dlqRecord("commands.dlq", source, "processing_error", errors.New("ошибка БД"))
+	got := dlqRecord(testDLQTopic, source, "processing_error", errors.New("ошибка БД"))
 	want := map[string]string{
 		"dlq.reason": "processing_error", "dlq.error": "ошибка БД", "dlq.original_topic": testCommandsTopic,
 		"dlq.original_partition": "2", "dlq.original_offset": "7",

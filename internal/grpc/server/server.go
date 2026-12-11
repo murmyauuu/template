@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
@@ -17,8 +18,8 @@ import (
 )
 
 type Server struct {
-	grpc   *grpc.Server
-	health *health.Server
+	grpc       *grpc.Server
+	stopHealth func()
 }
 
 func New(service tripv1.TripServiceServer, logger *slog.Logger, meter metric.Meter) (*Server, error) {
@@ -34,9 +35,13 @@ func New(service tripv1.TripServiceServer, logger *slog.Logger, meter metric.Met
 	tripv1.RegisterTripServiceServer(s, service)
 	h := health.NewServer()
 	h.SetServingStatus(tripv1.TripService_ServiceDesc.ServiceName, healthv1.HealthCheckResponse_SERVING)
-	healthv1.RegisterHealthServer(s, h)
+	stopping := make(chan struct{})
+	healthv1.RegisterHealthServer(s, healthService{Server: h, stopping: stopping})
 	reflection.Register(s)
-	return &Server{grpc: s, health: h}, nil
+	return &Server{grpc: s, stopHealth: sync.OnceFunc(func() {
+		h.Shutdown()
+		close(stopping)
+	})}, nil
 }
 
 func (s *Server) Serve(listener net.Listener) error {
@@ -44,7 +49,7 @@ func (s *Server) Serve(listener net.Listener) error {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
-	s.health.Shutdown()
+	s.stopHealth()
 	done := make(chan struct{})
 	go func() {
 		s.grpc.GracefulStop()

@@ -20,11 +20,13 @@ import (
 const (
 	maxPollRecords = 4
 	commitTimeout  = 2 * time.Second
+	recoveryDelay  = 2 * time.Second
 )
 
 type partitionClient interface {
 	CommitRecords(context.Context, ...*kgo.Record) error
 	PauseFetchPartitions(map[string][]int32) map[string][]int32
+	SetOffsets(map[string]map[int32]kgo.EpochOffset)
 }
 
 type Consumer struct {
@@ -34,6 +36,7 @@ type Consumer struct {
 	consumed               metric.Int64Counter
 	topic, group, dlqTopic string
 	publishDLQ             func(context.Context, *kgo.Record) error
+	pending                sync.Map
 	lag                    atomic.Int64
 	lagRegistration        metric.Registration
 }
@@ -50,28 +53,23 @@ func New(brokers []string, topic, group, dlqTopic string, create tripCreator, lo
 	if err != nil {
 		return nil, fmt.Errorf("создать гистограмму отправки в DLQ: %w", err)
 	}
+	c := &Consumer{create: create, logger: logger, consumed: consumed, topic: topic, group: group, dlqTopic: dlqTopic}
 	client, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.ConsumerGroup(group), kgo.ConsumeTopics(topic),
 		kgo.DisableIdempotentWrite(), kgo.RecordRetries(0), kgo.RecordDeliveryTimeout(dlqTimeout), kgo.ProduceRequestTimeout(dlqTimeout),
 		kgo.DisableAutoCommit(), kgo.BlockRebalanceOnPoll(), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
-		kgo.OnPartitionsRevoked(func(_ context.Context, client *kgo.Client, revoked map[string][]int32) {
-			client.ResumeFetchPartitions(revoked)
-		}),
-		kgo.OnPartitionsLost(func(_ context.Context, client *kgo.Client, lost map[string][]int32) {
-			client.ResumeFetchPartitions(lost)
-		}),
+		kgo.OnPartitionsRevoked(c.releasePartitions),
+		kgo.OnPartitionsLost(c.releasePartitions),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("создать клиент Kafka consumer: %w", err)
 	}
 	destination := metric.WithAttributes(attribute.String("messaging.destination.name", dlqTopic))
-	c := &Consumer{
-		client: client, create: create, logger: logger, consumed: consumed, topic: topic, group: group, dlqTopic: dlqTopic,
-		publishDLQ: func(ctx context.Context, record *kgo.Record) error {
-			start := time.Now()
-			err := sendDLQ(ctx, client, record)
-			dlqDuration.Record(ctx, time.Since(start).Seconds(), destination)
-			return err
-		},
+	c.client = client
+	c.publishDLQ = func(ctx context.Context, record *kgo.Record) error {
+		start := time.Now()
+		err := sendDLQ(ctx, client, record)
+		dlqDuration.Record(ctx, time.Since(start).Seconds(), destination)
+		return err
 	}
 	c.lagRegistration, err = c.registerLag(meter)
 	if err != nil {
@@ -90,17 +88,28 @@ func (c *Consumer) Run(ctx, work context.Context) {
 		stopSampler()
 		sampler.Wait()
 	}()
+	parked := make(map[int32]time.Time)
 	for ctx.Err() == nil {
-		fetches := c.client.PollRecords(ctx, maxPollRecords)
+		pollCtx, cancel := c.pollContext(ctx, parked)
+		fetches := c.client.PollRecords(pollCtx, maxPollRecords)
+		timedPoll := errors.Is(pollCtx.Err(), context.DeadlineExceeded)
+		cancel()
 		if fetches.IsClientClosed() {
 			return
 		}
 		if ctx.Err() == nil {
 			for _, failure := range fetches.Errors() {
+				if timedPoll && errors.Is(failure.Err, context.DeadlineExceeded) {
+					continue
+				}
 				c.logger.ErrorContext(ctx, "ошибка чтения Kafka", "topic", failure.Topic, "partition", failure.Partition, "error", failure.Err)
 			}
 		}
-		c.processFetches(ctx, work, c.client, fetches)
+		failed := c.processFetches(ctx, work, c.client, fetches)
+		retryAt := time.Now().Add(recoveryDelay)
+		for _, partition := range failed {
+			parked[partition] = retryAt
+		}
 		c.client.AllowRebalance()
 	}
 }
@@ -112,7 +121,7 @@ func (c *Consumer) Close() {
 	c.client.CloseAllowingRebalance()
 }
 
-func (c *Consumer) processFetches(ctx, work context.Context, client partitionClient, fetches kgo.Fetches) {
+func (c *Consumer) processFetches(ctx, work context.Context, client partitionClient, fetches kgo.Fetches) []int32 {
 	// Клиент подписан на один топик, поэтому номера партиций уникальны.
 	partitions := make(map[int32]kgo.FetchTopicPartition)
 	fetches.EachPartition(func(part kgo.FetchTopicPartition) {
@@ -124,40 +133,58 @@ func (c *Consumer) processFetches(ctx, work context.Context, client partitionCli
 		}
 		partitions[part.Partition] = part
 	})
+	failures := make(chan *kgo.Record, len(partitions))
 	var workers sync.WaitGroup
 	for _, part := range partitions {
-		workers.Go(func() { c.processPartition(ctx, work, client, part) })
+		workers.Go(func() {
+			if record := c.processPartition(ctx, work, client, part); record != nil {
+				failures <- record
+			}
+		})
 	}
 	workers.Wait()
+	close(failures)
+	return rewindFailedPartitions(client, failures)
 }
 
-func (c *Consumer) processPartition(ctx, work context.Context, client partitionClient, part kgo.FetchTopicPartition) {
+func (c *Consumer) processPartition(ctx, work context.Context, client partitionClient, part kgo.FetchTopicPartition) *kgo.Record {
 	for _, record := range part.Records {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if err := c.processRecord(work, client, record); err != nil {
 			c.logger.ErrorContext(work, "ошибка обработки команды Kafka", "topic", part.Topic, "partition", part.Partition, "offset", record.Offset, "error", err)
 			client.PauseFetchPartitions(map[string][]int32{part.Topic: {part.Partition}})
-			return
+			return record
 		}
 	}
+	return nil
 }
 
 func (c *Consumer) processRecord(ctx context.Context, client partitionClient, record *kgo.Record) (err error) {
 	ctx, span := startConsumeSpan(ctx, otel.Tracer("trip-service/kafka"), record)
+	outcome, resumed := c.takeOutcome(record)
 	defer func() {
 		if err != nil {
+			c.pending.Store(record.Partition, pendingRecord{epoch: record.LeaderEpoch, offset: record.Offset, outcome: outcome})
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "ошибка обработки команды")
 		}
 		span.End()
 	}()
-	result, err := c.handle(ctx, record)
-	if err != nil {
-		return err
+	if !resumed {
+		outcome = c.handle(ctx, record)
 	}
-	c.consumed.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+	report := !resumed || outcome.result == ""
+	if outcome.result == "" {
+		if err := c.deadLetter(ctx, record, outcome.reason, outcome.cause); err != nil {
+			return err
+		}
+		outcome.result = "dlq"
+	}
+	if report {
+		c.consumed.Add(ctx, 1, metric.WithAttributes(attribute.String("result", outcome.result)))
+	}
 	commitCtx, cancel := context.WithTimeout(ctx, commitTimeout)
 	defer cancel()
 	if err := client.CommitRecords(commitCtx, record); err != nil {
@@ -166,30 +193,30 @@ func (c *Consumer) processRecord(ctx context.Context, client partitionClient, re
 	return nil
 }
 
-func (c *Consumer) handle(ctx context.Context, record *kgo.Record) (string, error) {
+func (c *Consumer) handle(ctx context.Context, record *kgo.Record) recordOutcome {
 	cmd, err := decode(record)
 	if err != nil {
-		return c.deadLetter(ctx, record, "invalid_message", err)
+		return recordOutcome{reason: "invalid_message", cause: err}
 	}
 	out, err := c.create.Execute(ctx, cmd.ID, cmd.input())
 	if err != nil {
-		return c.deadLetter(ctx, record, "processing_error", err)
+		return recordOutcome{reason: "processing_error", cause: err}
 	}
 	if out.Fresh {
-		return "ok", nil
+		return recordOutcome{result: "ok"}
 	}
-	return "duplicate", nil
+	return recordOutcome{result: "duplicate"}
 }
 
-func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, reason string, cause error) (string, error) {
+func (c *Consumer) deadLetter(ctx context.Context, record *kgo.Record, reason string, cause error) error {
 	if ctx.Err() != nil {
-		return "", errors.Join(cause, ctx.Err())
+		return errors.Join(cause, ctx.Err())
 	}
 	if err := c.publishDLQ(ctx, dlqRecord(c.dlqTopic, record, reason, cause)); err != nil {
-		return "", errors.Join(cause, fmt.Errorf("отправить в DLQ: %w", err))
+		return errors.Join(cause, fmt.Errorf("отправить в DLQ: %w", err))
 	}
 	c.logger.ErrorContext(ctx, "команда отправлена в DLQ", "topic", record.Topic, "partition", record.Partition,
 		"offset", record.Offset, "dlq_topic", c.dlqTopic, "reason", reason, "error", cause)
 	trace.SpanFromContext(ctx).AddEvent("команда отправлена в DLQ", trace.WithAttributes(attribute.String("dlq.reason", reason)))
-	return "dlq", nil
+	return nil
 }

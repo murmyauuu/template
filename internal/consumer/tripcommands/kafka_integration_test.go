@@ -48,7 +48,13 @@ func TestKafkaCommandCreatesExactlyOneTrip(t *testing.T) {
 		return out, err
 	})
 	addresses := strings.Split(brokers, ",")
-	consumer, err := New(addresses, topic, "tripgo-test-"+uuid.NewString(), topic+".dlq", handler,
+	client, err := kgo.NewClient(kgo.SeedBrokers(addresses...), kgo.RecordDeliveryTimeout(5*time.Second), kgo.DisableIdempotentWrite())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	group := testGroupAtEnd(t, ctx, client, topic)
+	consumer, err := New(addresses, topic, group, topic+".dlq", handler,
 		slog.New(slog.DiscardHandler), noop.NewMeterProvider().Meter("test"))
 	if err != nil {
 		t.Fatal(err)
@@ -67,12 +73,6 @@ func TestKafkaCommandCreatesExactlyOneTrip(t *testing.T) {
 			t.Error("consumer не остановился")
 		}
 	}()
-	client, err := kgo.NewClient(kgo.SeedBrokers(addresses...), kgo.RecordDeliveryTimeout(5*time.Second), kgo.DisableIdempotentWrite())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
 	record := commandRecord(topic, 0, 0, driverID, commandID)
 	for range 2 {
 		copy := *record

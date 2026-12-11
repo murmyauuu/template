@@ -350,8 +350,12 @@ go test -tags integration ./cmd/trip-service -run '^TestKafkaFinishPublishesEven
 `dlq.reason`, `dlq.error`, `dlq.original_topic`, `dlq.original_partition`,
 `dlq.original_offset` и `dlq.occurred_at`.
 После успешной отправки в DLQ consumer пишет лог уровня `ERROR` и продолжает
-обработку партиции. Если брокер не подтвердил отправку или коммит offset,
-партиция приостанавливается до переназначения или перезапуска.
+обработку партиции. При сбое отправки в DLQ или коммита offset партиция
+приостанавливается на две секунды и возобновляет чтение с первой
+неподтверждённой записи. Пока партиция остаётся у этого consumer, результат
+бизнес-операции хранится в памяти и повторяется только неподтверждённая
+операция Kafka. Другие партиции продолжают обработку. При потере
+подтверждения или смене владельца возможна повторная запись в DLQ.
 
 Счётчик `tripgo.commands.consumed` различает `ok`, `duplicate` и `dlq`.
 Отправка в DLQ также записывает длительность в `messaging.publish.duration`.
@@ -361,14 +365,18 @@ go test -tags integration ./cmd/trip-service -run '^TestKafkaFinishPublishesEven
 
 Для проверки сквозного сценария задайте `DATABASE_URL`,
 `TRIPGO_TEST_KAFKA_BROKERS` и `TRIPGO_TEST_KAFKA_TOPIC`. Тесту нужны PostgreSQL
-с применёнными миграциями и отдельный пустой Kafka-топик.
+с применёнными миграциями и отдельный Kafka-топик без параллельных отправителей.
+Каждый прогон читает записи с текущего конца топика.
 
 ```sh
 go test -tags integration ./internal/consumer/tripcommands -run '^TestKafkaCommandCreatesExactlyOneTrip$' -v
 ```
 
-Для `TestKafkaDLQThenCreatesTrip` задайте имена двух отдельных пустых топиков
+Для `TestKafkaDLQThenCreatesTrip` задайте имена двух отдельных тестовых топиков
 в `TRIPGO_TEST_KAFKA_DLQ_INPUT_TOPIC` и `TRIPGO_TEST_KAFKA_DLQ_TOPIC`.
+`TestKafkaRecoversWhenDLQBecomesAvailable` использует тот же тестовый топик
+команд и создаёт одноразовый DLQ. Для этого сценария нужен отдельный брокер
+с выключенным автосозданием топиков.
 
 #### Проверка в Redpanda Console
 
@@ -396,7 +404,7 @@ Consumer команд извлекает `traceparent` и `tracestate` из за
 дочерними спанами. Без валидного заголовка обработка начинает новую трассу.
 
 Для `TestKafkaTraceAcrossGRPCAndPostgres` задайте `TRIPGO_TEST_KAFKA_TRACE_TOPIC`
-с именем отдельного пустого топика команд, `TRIPGO_TEST_KAFKA_BROKERS` и
+с именем отдельного тестового топика команд, `TRIPGO_TEST_KAFKA_BROKERS` и
 `DATABASE_URL`. Для экспорта в Jaeger укажите полный OTLP/HTTP URL трассировки
 в `TRIPGO_TEST_JAEGER_OTLP`, включая `/v1/traces`. Тестовый gRPC-отправитель
 публикует команду, а consumer создаёт поездку в PostgreSQL. `TRACE_ID` из

@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,12 +27,13 @@ func TestKafkaDLQThenCreatesTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	addresses := strings.Split(brokers, ",")
-	client, err := kgo.NewClient(kgo.SeedBrokers(addresses...), kgo.ConsumeTopics(dlqTopic),
-		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), kgo.RecordPartitioner(kgo.ManualPartitioner()))
+	client, err := kgo.NewClient(kgo.SeedBrokers(addresses...), kgo.RecordPartitioner(kgo.ManualPartitioner()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	readNewTestRecords(t, ctx, client, dlqTopic)
+	group := testGroupAtEnd(t, ctx, client, topic)
 	driverID := uuid.New()
 	valid := commandRecord(topic, 0, 0, driverID, uuid.New())
 	bad := &kgo.Record{Topic: topic, Partition: 0, Key: valid.Key, Value: []byte("{broken"), Headers: valid.Headers}
@@ -40,7 +42,6 @@ func TestKafkaDLQThenCreatesTrip(t *testing.T) {
 	if err := client.ProduceSync(ctx, bad, valid, duplicate).FirstErr(); err != nil {
 		t.Fatal(err)
 	}
-	group := "tripgo-dlq-test-" + uuid.NewString()
 	admin := kadm.NewClient(client)
 	if lag, err := groupLag(ctx, admin, topic, group); err != nil || lag != 3 {
 		t.Fatalf("лаг до обработки = %d, ошибка = %v", lag, err)
@@ -72,15 +73,15 @@ func TestKafkaDLQThenCreatesTrip(t *testing.T) {
 		}
 	}()
 
-	checkDeadLetter(t, ctx, client, bad)
-	waitForConsumerMetrics(t, ctx, reader, admin, topic, group)
+	checkDeadLetter(t, ctx, client, bad, "invalid_message")
+	waitForConsumerMetrics(t, ctx, reader, admin, topic, group, bad.Offset+3)
 	var count int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM trips WHERE driver_id = $1", driverID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("поездок после битой команды и дубля = %d, ошибка = %v", count, err)
 	}
 }
 
-func checkDeadLetter(t *testing.T, ctx context.Context, client *kgo.Client, original *kgo.Record) {
+func checkDeadLetter(t *testing.T, ctx context.Context, client *kgo.Client, original *kgo.Record, reason string) {
 	t.Helper()
 	fetch := client.PollRecords(ctx, 1)
 	if err := fetch.Err(); err != nil {
@@ -99,7 +100,7 @@ func checkDeadLetter(t *testing.T, ctx context.Context, client *kgo.Client, orig
 		headers[header.Key] = string(header.Value)
 	}
 	if headers["dlq.original_topic"] != original.Topic || headers["dlq.original_partition"] != "0" ||
-		headers["dlq.original_offset"] != "0" || headers["dlq.reason"] != "invalid_message" ||
+		headers["dlq.original_offset"] != strconv.FormatInt(original.Offset, 10) || headers["dlq.reason"] != reason ||
 		headers["content-type"] != "application/json" || headers["dlq.error"] == "" {
 		t.Fatalf("неверные заголовки DLQ: %v", headers)
 	}
@@ -108,20 +109,20 @@ func checkDeadLetter(t *testing.T, ctx context.Context, client *kgo.Client, orig
 	}
 }
 
-func waitForConsumerMetrics(t *testing.T, ctx context.Context, reader *sdkmetric.ManualReader, admin *kadm.Client, topic, group string) {
+func waitForConsumerMetrics(t *testing.T, ctx context.Context, reader *sdkmetric.ManualReader, admin *kadm.Client, topic, group string, wantOffset int64) {
 	t.Helper()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		committed, err := admin.FetchOffsets(ctx, group)
 		offset, ok := committed.Lookup(topic, 0)
-		if err == nil && ok && offset.Err == nil && offset.At == 3 && consumerMetricsReady(ctx, reader) {
+		if err == nil && ok && offset.Err == nil && offset.At == wantOffset && consumerMetricsReady(ctx, reader) {
 			return
 		}
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():
-			t.Fatalf("группа не подтвердила offset 3 или метрики не обновились: offset = %v, ошибка = %v", offset, err)
+			t.Fatalf("группа не подтвердила offset %d или метрики не обновились: offset = %v, ошибка = %v", wantOffset, offset, err)
 		}
 	}
 }

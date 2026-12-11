@@ -92,6 +92,25 @@ func TestLoadRejectsInvalidMessagingNames(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsSharedKafkaTopics(t *testing.T) {
+	for _, topics := range [][2]string{
+		{testEventsTopic, testCommandsTopic},
+		{testEventsTopic, testCommandsDLQTopic},
+		{testCommandsTopic, testCommandsDLQTopic},
+	} {
+		t.Run(topics[0]+"+"+topics[1], func(t *testing.T) {
+			setRequiredEnv(t)
+			for _, name := range topics {
+				t.Setenv(name, "same-topic")
+			}
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), topics[0]) || !strings.Contains(err.Error(), topics[1]) {
+				t.Fatalf("ожидалась ошибка совпадения топиков: %v", err)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsInvalidBrokers(t *testing.T) {
 	for _, value := range []string{"localhost", ":9092", "localhost:0", "localhost:65536", "http://localhost:9092", "localhost:9092,", "localhost:9092,,other:9092"} {
 		t.Run(value, func(t *testing.T) {
